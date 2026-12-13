@@ -11,7 +11,7 @@ use crate::chat::choose;
 use crate::theme::{Motion, Theme};
 use crate::widgets::{card, dim, page};
 
-const KEYS: [(&str, &str); 21] = [
+const KEYS: [(&str, &str); 22] = [
     ("Enter", "Send the message"),
     ("Shift+Enter", "Start a new line"),
     ("Esc", "Stop the answer"),
@@ -22,7 +22,8 @@ const KEYS: [(&str, &str); 21] = [
     ("Ctrl+N", "New conversation"),
     ("Ctrl+K", "Search everything"),
     ("Ctrl+Shift+T", "New terminal"),
-    ("Ctrl+Shift+W", "Close the current pane"),
+    ("Ctrl+W", "Close the file or conversation"),
+    ("Ctrl+Shift+W", "The same, and in terminals too"),
     ("Ctrl+Tab", "Next tab"),
     ("Ctrl+1 to Ctrl+9", "Go to a tab"),
     ("Alt+Shift+Plus", "Split to the right"),

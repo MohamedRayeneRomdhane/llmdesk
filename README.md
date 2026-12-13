@@ -50,7 +50,7 @@ checksum beside the zip first.
 | Ctrl+Shift+O | Overview |
 | Ctrl+Shift+F | Office |
 | Ctrl+Shift+E | Files of the project. Drag one onto a conversation to add it, Ctrl+click opens it in its own tab |
-| Ctrl+S / Ctrl+F | In a file: save / find |
+| Ctrl+S / Ctrl+F / Ctrl+W | In a file: save / find / close |
 | Ctrl+Shift+T | New terminal |
 | Ctrl+Tab, Ctrl+1 to 9 | Change tabs |
 | Alt+Shift+Plus / Alt+Shift+Minus, Alt+Arrows | Split right / down, move between panes |

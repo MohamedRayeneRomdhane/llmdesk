@@ -53,7 +53,10 @@ impl App {
                 let focused = space.tabs.get(space.active).and_then(|tab| self.panes.get(&tab.focus));
                 if self.settings.sidebar_files {
                     let root = focused.map(|pane| pane.cwd().to_owned()).unwrap_or_else(paths::home);
-                    let current = focused.and_then(Pane::file).map(|file| file.path.as_path());
+                    // The file beside a conversation stays marked while the user writes in the conversation.
+                    let shown = space.tabs.get(space.active).map(|tab| layout::panes(&tab.layout)).unwrap_or_default();
+                    let beside = || shown.iter().find_map(|id| self.panes.get(id)?.file());
+                    let current = focused.and_then(Pane::file).or_else(beside).map(|file| file.path.as_path());
                     actions.extend(self.tree.show(&mut ui, &root, current, &mut self.files, self.theme));
                     return;
                 }

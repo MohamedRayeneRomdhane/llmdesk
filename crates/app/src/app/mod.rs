@@ -110,6 +110,8 @@ pub enum Action {
     /// To another workspace, or a new one.
     SendTab(usize, Option<usize>),
     ClosePane(PaneId),
+    /// Wherever it is open. The file itself stays.
+    CloseFile(PathBuf),
     CloseFocusedPane,
     RestartPane(PaneId),
     Focus(Direction),
@@ -509,6 +511,7 @@ impl App {
             }
             Action::SendTab(index, space) => self.send_tab(index, space),
             Action::ClosePane(id) => self.close_pane(id),
+            Action::CloseFile(path) => self.file_pane(&path).into_iter().for_each(|id| self.close_pane(id)),
             Action::CloseFocusedPane => {
                 if let Some(id) = self.tab().map(|tab| tab.focus) {
                     self.close_pane(id);
@@ -668,6 +671,7 @@ impl App {
     fn request(&mut self, ctx: &Context, action: Action) {
         let closing: Vec<PaneId> = match &action {
             Action::ClosePane(id) => vec![*id],
+            Action::CloseFile(path) => self.file_pane(path).into_iter().collect(),
             Action::CloseFocusedPane => self.tab().map(|tab| tab.focus).into_iter().collect(),
             Action::CloseTab(index) => self.panes_in(&[*index]),
             Action::CloseTabs(indices) => self.panes_in(indices),

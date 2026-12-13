@@ -47,7 +47,7 @@ impl App {
         }
     }
 
-    fn file_pane(&self, path: &Path) -> Option<u64> {
+    pub(super) fn file_pane(&self, path: &Path) -> Option<u64> {
         let shows = |pane: &Pane| pane.file().is_some_and(|file| paths::same_folder(&file.path, path));
         self.panes.iter().find(|(_, pane)| shows(pane)).map(|(id, _)| *id)
     }

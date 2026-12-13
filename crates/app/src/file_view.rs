@@ -189,11 +189,11 @@ impl FileView {
                 let rect = Rect::from_center_size(area.center(), natural * scale);
                 egui::Image::new((texture.id(), rect.size())).paint_at(ui, rect);
             }
-            State::Text(_) if self.show_preview => self.rendered(ui, size, theme),
+            State::Text(_) if self.show_preview => self.rendered(ui, size, theme, &mut actions),
             State::Text(file) if file.partial || self.text.len() > files::EDITABLE => {
                 self.reader(ui, size, theme, jump);
             }
-            State::Text(_) => self.editor(ui, size, active, theme, jump),
+            State::Text(_) => self.editor(ui, size, active, theme, jump, &mut actions),
         }
         actions
     }
@@ -209,6 +209,9 @@ impl FileView {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(ui, icons::CLOSE, "Close (Ctrl+W)", theme).clicked() {
+                actions.push(Action::CloseFile(self.path.clone()));
+            }
             if icon_button(ui, icons::FOLDER_OPEN, "Show in Explorer", theme).clicked() {
                 actions.push(Action::Reveal(self.path.clone()));
             }
@@ -230,7 +233,7 @@ impl FileView {
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
                 let center = rect.center().y;
                 let painter = ui.painter_at(rect);
                 let name = paths::short_name(&self.path);
@@ -244,11 +247,27 @@ impl FileView {
                     let folder = elided(&painter, &folder, 12.0, theme.dim, rect.right() - end - 20.0);
                     painter.galley(pos2(end + 10.0, center - folder.size().y / 2.0), folder, theme.dim);
                 }
+                response.context_menu(|ui| {
+                    menu_width(ui);
+                    if menu_item(ui, icons::COPY, "Copy path", theme) {
+                        ui.ctx().copy_text(self.path.display().to_string());
+                    }
+                    self.close_item(ui, theme, actions);
+                });
+                if response.middle_clicked() {
+                    actions.push(Action::CloseFile(self.path.clone()));
+                }
                 response.on_hover_text(self.path.display().to_string());
             });
         });
         let rect = ui.max_rect();
         ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, theme.line));
+    }
+
+    fn close_item(&self, ui: &mut Ui, theme: &Theme, actions: &mut Vec<Action>) {
+        if menu_item(ui, icons::CLOSE, "Close file", theme) {
+            actions.push(Action::CloseFile(self.path.clone()));
+        }
     }
 
     /// Anything the user should know before going on.
@@ -339,7 +358,7 @@ impl FileView {
         found
     }
 
-    fn rendered(&mut self, ui: &mut Ui, size: f32, theme: &Theme) {
+    fn rendered(&mut self, ui: &mut Ui, size: f32, theme: &Theme, actions: &mut Vec<Action>) {
         let document = self.preview.get_or_insert_with(|| {
             // The block with names and settings at the start is not part of the text.
             let text = self.text.strip_prefix("---\n").and_then(|rest| Some(rest.split_once("\n---\n")?.1));
@@ -371,12 +390,21 @@ impl FileView {
             if menu_item(ui, icons::EDIT, "Edit the text", theme) {
                 self.show_preview = false;
             }
+            self.close_item(ui, theme, actions);
         });
     }
 
-    fn editor(&mut self, ui: &mut Ui, size: f32, active: bool, theme: &Theme, jump: Option<Range<usize>>) {
+    fn editor(
+        &mut self,
+        ui: &mut Ui,
+        size: f32,
+        active: bool,
+        theme: &Theme,
+        jump: Option<Range<usize>>,
+        actions: &mut Vec<Action>,
+    ) {
         let language = code::of_file(&self.path.to_string_lossy()).to_owned();
-        let (mut save, mut find, unsaved) = (false, false, self.is_unsaved());
+        let (mut save, mut find, mut close, unsaved) = (false, false, false, self.is_unsaved());
         let cached = &mut self.job;
         let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
             let text = buffer.as_str();
@@ -412,6 +440,7 @@ impl FileView {
                 ui.separator();
                 find = menu_item(ui, icons::SEARCH, "Find…", theme);
                 save = unsaved && menu_item(ui, icons::DONE, "Save", theme);
+                close = menu_item(ui, icons::CLOSE, "Close file", theme);
             });
             let clip = ui.clip_rect();
             let font = FontId::monospace(size * 0.92);
@@ -459,6 +488,8 @@ impl FileView {
             self.open_find();
         } else if save {
             self.save(false);
+        } else if close {
+            actions.push(Action::CloseFile(self.path.clone()));
         }
     }
 

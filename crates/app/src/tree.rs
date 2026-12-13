@@ -236,7 +236,7 @@ impl Tree {
             painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(11.5), faded(color));
         }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row.name));
-        response.context_menu(|ui| menu(ui, row, theme, actions));
+        response.context_menu(|ui| menu(ui, row, current, theme, actions));
         if response.clicked() && !row.folder {
             actions.push(Action::OpenFile(row.path.clone(), ui.input(|i| i.modifiers.command)));
         }
@@ -248,7 +248,7 @@ fn faded(color: Color32) -> Color32 {
     color.gamma_multiply(0.85)
 }
 
-fn menu(ui: &mut Ui, row: &Row<'_>, theme: &Theme, actions: &mut Vec<Action>) {
+fn menu(ui: &mut Ui, row: &Row<'_>, current: bool, theme: &Theme, actions: &mut Vec<Action>) {
     menu_width(ui);
     let path = || row.path.clone();
     if row.folder {
@@ -259,7 +259,11 @@ fn menu(ui: &mut Ui, row: &Row<'_>, theme: &Theme, actions: &mut Vec<Action>) {
             actions.push(Action::Name(Naming::File(path())));
         }
     } else {
-        if menu_item(ui, icons::DOCUMENT, "Open", theme) {
+        if current {
+            if menu_item(ui, icons::CLOSE, "Close file", theme) {
+                actions.push(Action::CloseFile(path()));
+            }
+        } else if menu_item(ui, icons::DOCUMENT, "Open", theme) {
             actions.push(Action::OpenFile(path(), false));
         }
         if menu_item(ui, icons::SIDEBAR, "Open in its own tab", theme) {
