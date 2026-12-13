@@ -15,6 +15,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(10);
 const KEYS: usize = 60;
 const KEY_GAP: Duration = Duration::from_millis(60);
+const LOST: Duration = Duration::from_millis(500);
 
 static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
 
@@ -109,6 +110,9 @@ impl Probe {
                     self.latencies.push(at.elapsed().as_secs_f64() * 1e3);
                     *sent = None;
                     *next = now + KEY_GAP;
+                } else if sent.is_some_and(|(at, _)| at.elapsed() > LOST) {
+                    // Its picture came together with that of something else.
+                    *sent = None;
                 }
                 if self.latencies.len() == KEYS {
                     session.write(
@@ -118,6 +122,7 @@ impl Probe {
                 } else if sent.is_none() && now >= *next {
                     *sent = Some((now, stats.generation));
                     session.write(b"x".to_vec());
+                    ctx.request_repaint_after(LOST);
                 } else if sent.is_none() {
                     ctx.request_repaint_after(*next - now);
                 }

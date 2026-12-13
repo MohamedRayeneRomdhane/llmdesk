@@ -8,10 +8,12 @@ mod chats;
 mod command;
 #[cfg(feature = "dev-tools")]
 mod dev;
+mod file_icons;
 mod file_view;
 mod icons;
 mod layout;
 mod library;
+mod menus;
 mod meters;
 mod models;
 mod models_page;
@@ -27,6 +29,7 @@ mod tabs;
 mod theme;
 mod tools_page;
 mod tree;
+mod usage_box;
 mod widgets;
 mod window;
 

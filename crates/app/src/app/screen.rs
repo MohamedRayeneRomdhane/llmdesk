@@ -4,24 +4,26 @@ use std::time::Instant;
 
 use egui::{
     Align, CentralPanel, Context, CursorIcon, DragAndDrop, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order,
-    Panel, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
+    Panel, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use llmdesk_core::paths;
-use llmdesk_core::store::Axis;
+use llmdesk_core::store::{Axis, Node};
+use llmdesk_term::Session;
 
 use super::{Action, App, Page, Place, Space, Tab, paste_paths};
 use crate::chat::Env;
 use crate::chats::Slot;
 use crate::command::Outcome;
 use crate::layout::{self, PaneId};
+use crate::menus::text_menu;
 use crate::pane::{ChatPane, Pane, Terminal};
 use crate::status::Badge;
 use crate::theme::Theme;
 use crate::tree::DraggedFile;
-use crate::widgets::primary_button;
-use crate::{activity, board, rail, settings_page, sidebar, tabs};
+use crate::widgets::{menu_item, menu_width, primary_button};
+use crate::{activity, board, chat, icons, rail, settings_page, sidebar, tabs};
 
-const ACTIVITY: f32 = 300.0;
+const ACTIVITY: f32 = 320.0;
 
 impl App {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
@@ -71,7 +73,20 @@ impl App {
             let space = &self.spaces[self.space];
             let infos: Vec<_> = space.tabs.iter().map(|tab| self.tab_info(tab)).collect();
             let active = self.page.is_none().then_some(space.active);
-            actions.extend(tabs::show(ui, (&spaces, self.space), &infos, active, self.theme, self.motion));
+            // A single conversation has its buttons up here instead of in a line of its own.
+            let single = self.tab().filter(|tab| self.page.is_none() && matches!(tab.layout, Node::Pane(_)));
+            let chat = single.and_then(|tab| self.chats.get(self.panes[&tab.focus].id()?));
+            let chat = chat.filter(|chat| !chat.items.is_empty());
+            let kept = if chat.is_some() { chat::CONTROLS } else { 0.0 };
+            let look = (self.theme, self.motion);
+            actions.extend(tabs::show(ui, (&spaces, self.space), &infos, active, (self.places(), kept), look));
+            if let Some(chat) = chat {
+                let strip = ui.min_rect();
+                let rect = strip.with_min_x(strip.right() - kept);
+                let builder = UiBuilder::new().id_salt("controls").layout(Layout::right_to_left(Align::Center));
+                let mut ui = ui.new_child(builder.max_rect(rect.shrink2(vec2(10.0, 4.0))));
+                chat::controls(&mut ui, chat, self.theme, &mut actions);
+            }
         });
 
         let beside = self.settings.activity_open && self.page.is_none();
@@ -112,7 +127,7 @@ impl App {
         self.palette.is_some() || self.dialog.is_some() || self.prompt.is_some()
     }
 
-    fn rail(&self, ui: &mut Ui) -> Vec<Action> {
+    fn rail(&mut self, ui: &mut Ui) -> Vec<Action> {
         let statuses = self.statuses();
         let badges = self.lists.sections.iter().flat_map(|section| &section.entries);
         let (mut waiting, mut ready) = (0, 0);
@@ -132,18 +147,18 @@ impl App {
             jobs: self.models.jobs.len(),
             meters: &self.meters,
         };
-        rail::show(ui, &content, self.theme)
+        rail::show(ui, &content, &mut self.usage_box, self.theme)
     }
 
     fn show_page(&mut self, ui: &mut Ui, page: Page) -> Vec<Action> {
         match page {
-            Page::Board => board::show(ui, &self.cards(), self.theme),
+            Page::Board => board::show(ui, &self.cards(), self.places(), self.theme),
             Page::Office => self.office(ui),
             Page::Tools => {
                 let folder = self.current_folder();
                 self.tools_page.show(ui, &folder, &self.lists.folders, self.theme)
             }
-            Page::Models => self.models_page.show(ui, &mut self.models, &self.meters, self.theme),
+            Page::Models => self.models_page.show(ui, &mut self.models, self.theme),
             Page::Settings => {
                 let before = self.settings.clone();
                 let actions = settings_page::show(ui, &mut self.settings, self.motion, &self.library.kinds, self.theme);
@@ -216,7 +231,7 @@ impl App {
             match &mut pane {
                 Pane::Chat(chat) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.surface);
-                    actions.extend(self.conversation(&mut ui, chat, focused, covered));
+                    actions.extend(self.conversation(&mut ui, chat, (focused, covered, split)));
                 }
                 Pane::Terminal(terminal) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.terminal.background);
@@ -246,7 +261,12 @@ impl App {
         actions
     }
 
-    fn conversation(&mut self, ui: &mut Ui, pane: &mut ChatPane, focused: bool, covered: bool) -> Vec<Action> {
+    fn conversation(
+        &mut self,
+        ui: &mut Ui,
+        pane: &mut ChatPane,
+        (focused, covered, split): (bool, bool, bool),
+    ) -> Vec<Action> {
         let title = self.title_of(&pane.id);
         if matches!(self.chats.slot(&pane.id, &self.library.sessions), Slot::Unknown) && self.library.loaded {
             // It was never written to, or its file is gone.
@@ -264,6 +284,7 @@ impl App {
                     title: &title,
                     focused,
                     covered,
+                    has_header: split,
                     folders: &self.lists.folders,
                     recent: &self.lists.recent,
                     assistants: self.library.loaded.then_some(&self.library.assistants),
@@ -303,6 +324,9 @@ impl App {
                 response.request_focus();
             } else if covered || (!focused && response.has_focus()) {
                 response.surrender_focus();
+            }
+            if !llmdesk_term::takes_mouse(ui, session) {
+                response.context_menu(|ui| terminal_menu(ui, id, session, response.id, self.theme, actions));
             }
         }
         if ended || terminal.error().is_some() {
@@ -389,6 +413,7 @@ impl App {
             ui.add_space(6.0);
             let edit = TextEdit::singleline(&mut prompt.text).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0));
             let edit = ui.add(edit.hint_text("Name"));
+            text_menu(&edit, &prompt.text, self.theme, |_| {});
             if std::mem::take(&mut prompt.just_opened) {
                 edit.request_focus();
             }
@@ -442,7 +467,8 @@ impl App {
         let work = || layout::panes(&tab.layout).into_iter().find(|id| self.panes[id].file().is_none());
         let shown = if self.panes[&tab.focus].file().is_some() { work().unwrap_or(tab.focus) } else { tab.focus };
         let pane = &self.panes[&shown];
-        tabs::TabInfo { key: tab.key, title: self.pane_title(pane), kind: pane.kind(), badge: self.tab_badge(tab) }
+        let (title, id) = (self.pane_title(pane), pane.id().map(str::to_owned));
+        tabs::TabInfo { key: tab.key, title, kind: pane.kind(), badge: self.tab_badge(tab), id }
     }
 
     fn space_info(&self, space: &Space) -> tabs::SpaceInfo {
@@ -450,6 +476,27 @@ impl App {
         let order = [Badge::Waiting, Badge::Ready, Badge::Working];
         let badge = order.into_iter().find(|badge| badges.contains(badge)).unwrap_or(Badge::None);
         tabs::SpaceInfo { name: space.name.clone(), tabs: space.tabs.len(), badge }
+    }
+}
+
+fn terminal_menu(ui: &mut Ui, id: PaneId, session: &Session, view: Id, theme: &Theme, actions: &mut Vec<Action>) {
+    menu_width(ui);
+    if llmdesk_term::selected(session).is_some() && menu_item(ui, icons::COPY, "Copy", theme) {
+        llmdesk_term::copy_selection(ui, session);
+    }
+    if menu_item(ui, icons::PASTE, "Paste", theme) {
+        ui.memory_mut(|memory| memory.request_focus(view));
+        ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+    }
+    ui.separator();
+    if menu_item(ui, icons::SPLIT, "New terminal beside it", theme) {
+        actions.push(Action::Split(Axis::Row));
+    }
+    if menu_item(ui, icons::SPLIT, "New terminal below it", theme) {
+        actions.push(Action::Split(Axis::Column));
+    }
+    if menu_item(ui, icons::CLOSE, "Close", theme) {
+        actions.push(Action::ClosePane(id));
     }
 }
 

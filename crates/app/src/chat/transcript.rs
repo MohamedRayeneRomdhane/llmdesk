@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,13 +18,16 @@ use egui::{
 use llmdesk_core::chat::{Author, Conversation, Item, Outcome, State, ToolCall, ToolKind};
 use llmdesk_core::models::display_name;
 use llmdesk_core::{paths, time};
-use llmdesk_rich::{Document, Style, bold, code, icon};
+use llmdesk_rich::{Document, Part, Style, bold, code, icon};
 
 use super::{Env, diff};
 use crate::app::Action;
-use crate::icons;
+use crate::menus::{part_items, selected_text};
 use crate::theme::Theme;
-use crate::widgets::{self, dim, elided, icon_button, icon_button_at, kind_icon, symbol, tokens, working_dots};
+use crate::widgets::{
+    self, dim, elided, icon_button, icon_button_at, kind_icon, menu_item, menu_width, symbol, tokens, working_dots,
+};
+use crate::{file_icons, icons};
 
 const WIDEST: f32 = 780.0;
 const STEP: f32 = 26.0;
@@ -93,6 +96,21 @@ pub struct Transcript {
     width: f32,
     style: Option<(*const Theme, f32)>,
     jump: Option<Jump>,
+    /// What the last click with the right button was on.
+    target: Target,
+    /// The question whose answer is under the pointer.
+    hovered: Option<usize>,
+    /// For the message being written.
+    pub quoted: Option<String>,
+}
+
+#[derive(Default)]
+struct Target {
+    part: Option<Part>,
+    selected: String,
+    /// A step or an attached file.
+    step: Option<usize>,
+    file: Option<PathBuf>,
 }
 
 /// Where to move the view in the next frame.
@@ -238,8 +256,16 @@ impl Transcript {
         let width = self.width;
         let builder = UiBuilder::new().id_salt(row.key()).layout(Layout::top_down(Align::Min));
         let mut ui = ui.new_child(builder.max_rect(Rect::from_min_size(at, vec2(width, 50_000.0))));
+        let row_area = Rect::from_min_size(at, vec2(width, self.heights[index].points));
+        let pointed = ui.rect_contains_pointer(row_area);
+        if pointed || matches!(row, Row::User(_)) {
+            self.hovered = pointed.then(|| question_of(&chat.items, row.key().1));
+        }
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.add_space(row.space_above());
+        if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(row_area) {
+            self.target = Target { selected: selected_text(ui.ctx()), ..Target::default() };
+        }
         match &row {
             Row::User(item) => self.user(&mut ui, *item, chat, env, actions),
             Row::Author(_, author) => author_line(&mut ui, author, env.theme),
@@ -247,7 +273,8 @@ impl Transcript {
                 if let Item::Reply { text, .. } = &chat.items[*item] {
                     let doc = self.docs.entry(*item).or_default();
                     doc.set(text);
-                    doc.show(&mut ui, Style { palette: env.theme.rich, size: env.text_size });
+                    let part = doc.show(&mut ui, Style { palette: env.theme.rich, size: env.text_size });
+                    self.target.part = part.or(self.target.part.take());
                 }
             }
             Row::Steps(range) => self.steps(&mut ui, range.clone(), chat, env, actions),
@@ -256,12 +283,68 @@ impl Transcript {
                     notice(&mut ui, text, *error, env.theme);
                 }
             }
-            Row::Done(item) => done(&mut ui, *item, chat, env, actions),
+            Row::Done(item) => {
+                let begin = question_of(&chat.items, *item);
+                let is_last = !chat.items[*item..].iter().any(|item| matches!(item, Item::User { .. }));
+                done(&mut ui, *item, chat, env, is_last || self.hovered == Some(begin), actions);
+            }
         }
+        let area = ui.interact(row_area, ui.scope_id().with("row"), Sense::hover());
+        area.container_context_menu(|ui| self.menu(ui, &row, chat, env.theme, actions));
         let height = ui.min_rect().bottom() - at.y;
         let known = &mut self.heights[index];
         (known.points, known.measured) = (height, true);
         height
+    }
+
+    fn menu(&mut self, ui: &mut Ui, row: &Row, chat: &Conversation, theme: &Theme, actions: &mut Vec<Action>) {
+        menu_width(ui);
+        let at = row.key().1;
+        let copy = |ui: &mut Ui, label: &str, text: &str| {
+            if !text.is_empty() && menu_item(ui, icons::COPY, label, theme) {
+                ui.ctx().copy_text(text.to_owned());
+            }
+        };
+        part_items(ui, self.target.part.as_ref(), &self.target.selected, theme);
+        if !self.target.selected.is_empty() && menu_item(ui, icons::QUOTE, "Quote in my message", theme) {
+            self.quoted = Some(self.target.selected.clone());
+        }
+        if let Some(Item::Tool(call)) = self.target.step.map(|step| &chat.items[step]) {
+            copy(ui, if call.kind == ToolKind::Run { "Copy command" } else { "Copy input" }, &call.input);
+            copy(ui, "Copy output", &call.output);
+        }
+        if let Some(file) = &self.target.file {
+            if menu_item(ui, icons::DOCUMENT, "Open the file", theme) {
+                actions.push(Action::OpenLink(file.display().to_string()));
+            }
+            if menu_item(ui, icons::FOLDER_OPEN, "Show in Explorer", theme) {
+                actions.push(Action::Reveal(file.clone()));
+            }
+            copy(ui, "Copy path", &file.display().to_string());
+        }
+        match &chat.items[at] {
+            Item::User { text, .. } if matches!(row, Row::User(_)) => copy(ui, "Copy message", text),
+            Item::Notice { text, .. } => copy(ui, "Copy text", text),
+            _ => copy(ui, "Copy the whole answer", &answer(&chat.items, at)),
+        }
+        if chat.state() != State::Idle {
+            return;
+        }
+        ui.separator();
+        let begin = question_of(&chat.items, at);
+        if let Item::User { text, .. } = &chat.items[begin] {
+            let mut again = |text: &String| {
+                actions.push(Action::Branch(chat.meta.id.clone(), begin, Some(text.clone())));
+            };
+            if menu_item(ui, icons::EDIT, "Edit the question and ask again", theme) {
+                again(text);
+            }
+        }
+        if !matches!(row, Row::User(_)) && menu_item(ui, icons::SPLIT, "Continue from here in a new branch", theme) {
+            let end = chat.items[at..].iter().position(|item| matches!(item, Item::User { .. }));
+            let end = end.map_or(chat.items.len(), |more| at + more);
+            actions.push(Action::Branch(chat.meta.id.clone(), end, None));
+        }
     }
 
     fn user(&mut self, ui: &mut Ui, item: usize, chat: &Conversation, env: &mut Env<'_>, actions: &mut Vec<Action>) {
@@ -277,6 +360,9 @@ impl Transcript {
         for file in files {
             let size = env.thumbs.size(ui.ctx(), file).unwrap_or(vec2(220.0, 30.0));
             let rect = Rect::from_min_size(pos2(right - size.x, y), size);
+            if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
+                self.target.file = Some(file.clone());
+            }
             if attachment(ui, rect, file, env) {
                 actions.push(Action::OpenFile(file.clone(), false));
             }
@@ -357,6 +443,25 @@ impl Transcript {
         (chat, env): (&Conversation, &Env<'_>),
         actions: &mut Vec<Action>,
     ) {
+        let top = ui.next_widget_position().y;
+        self.show_step(ui, at, range, (chat, env), actions);
+        let rect = ui.min_rect().with_min_y(top);
+        if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
+            self.target.step = Some(at);
+            if let Item::Tool(call) = &chat.items[at] {
+                self.target.file = file_of(call).map(|file| chat.meta.cwd.join(file));
+            }
+        }
+    }
+
+    fn show_step(
+        &mut self,
+        ui: &mut Ui,
+        at: usize,
+        range: Range<usize>,
+        (chat, env): (&Conversation, &Env<'_>),
+        actions: &mut Vec<Action>,
+    ) {
         let theme = env.theme;
         let open = self.open.contains(&Fold::Step(at));
         let call = match &chat.items[at] {
@@ -405,18 +510,14 @@ impl Transcript {
             running: call.outcome == Outcome::Running && busy,
         };
         let response = line.show(ui, theme);
-        let file = match &call.diff {
-            Some(diff) => Some(&diff.path),
-            None => (call.kind == ToolKind::Read).then_some(&call.input),
-        };
-        if let Some(file) = file.filter(|file| !file.is_empty())
+        if let Some(file) = file_of(call)
             && ui.rect_contains_pointer(response.rect)
         {
             let right = response.rect.right();
             let rect = Rect::from_min_max(pos2(right - 26.0, response.rect.top()), pos2(right, response.rect.bottom()));
             let id = response.id.with("open");
             if icon_button_at(ui, rect, id, icons::DOCUMENT, "Open the file", theme).clicked() {
-                actions.push(Action::OpenLink(file.clone()));
+                actions.push(Action::OpenLink(file.to_owned()));
                 return;
             }
         }
@@ -465,6 +566,32 @@ impl Transcript {
             });
         });
     }
+}
+
+/// The file a step was about.
+fn file_of(call: &ToolCall) -> Option<&str> {
+    let file = match &call.diff {
+        Some(diff) => Some(diff.path.as_str()),
+        None => (call.kind == ToolKind::Read).then_some(call.input.as_str()),
+    };
+    file.filter(|file| !file.is_empty())
+}
+
+/// Where the turn an item belongs to begins.
+fn question_of(items: &[Item], at: usize) -> usize {
+    items[..=at].iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0)
+}
+
+/// All that was written in a turn, as Markdown.
+fn answer(items: &[Item], at: usize) -> String {
+    let begin = question_of(items, at);
+    let turn = items[begin..].iter().enumerate();
+    let turn = turn.take_while(|(index, item)| *index == 0 || !matches!(item, Item::User { .. }));
+    let replies = turn.filter_map(|(_, item)| match item {
+        Item::Reply { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    replies.collect::<Vec<_>>().join("\n\n")
 }
 
 fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -580,21 +707,18 @@ fn notice(ui: &mut Ui, text: &str, error: bool, theme: &Theme) {
     });
 }
 
-fn done(ui: &mut Ui, at: usize, chat: &Conversation, env: &Env<'_>, actions: &mut Vec<Action>) {
+/// The facts about an answer, and what to do with it once the pointer is near.
+fn done(ui: &mut Ui, at: usize, chat: &Conversation, env: &Env<'_>, lit: bool, actions: &mut Vec<Action>) {
     let Item::Done { seconds, tokens: count, .. } = &chat.items[at] else { return };
     let theme = env.theme;
-    let begin = chat.items[..at].iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0);
+    let begin = question_of(&chat.items, at);
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         ui.spacing_mut().item_spacing.x = 2.0;
-        if icon_button(ui, icons::COPY, "Copy the answer as Markdown", theme).clicked() {
-            let replies = chat.items[begin..at].iter().filter_map(|item| match item {
-                Item::Reply { text, .. } => Some(text.as_str()),
-                _ => None,
-            });
-            ui.ctx().copy_text(replies.collect::<Vec<_>>().join("\n\n"));
+        if lit && icon_button(ui, icons::COPY, "Copy the answer as Markdown", theme).clicked() {
+            ui.ctx().copy_text(answer(&chat.items, at));
         }
-        if chat.state() == State::Idle {
+        if lit && chat.state() == State::Idle {
             if let Item::User { text, .. } = &chat.items[begin]
                 && icon_button(ui, icons::REFRESH, "Ask again in a new branch", theme).clicked()
             {
@@ -605,7 +729,7 @@ fn done(ui: &mut Ui, at: usize, chat: &Conversation, env: &Env<'_>, actions: &mu
                 actions.push(Action::Branch(chat.meta.id.clone(), at + 1, None));
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(if lit { 6.0 } else { 0.0 });
         let mut facts = time::short(Duration::from_secs(*seconds));
         if *count > 0 {
             facts += &format!(" · {} tokens", tokens(*count));
@@ -641,8 +765,9 @@ fn attachment(ui: &Ui, rect: Rect, file: &Path, env: &Env<'_>) -> bool {
     } else {
         ui.painter().rect_filled(rect, 10.0, theme.bubble);
         let center = rect.center().y;
-        symbol(ui.painter(), pos2(rect.left() + 17.0, center), icons::DOCUMENT, 13.0, theme.dim);
-        let name = elided(ui.painter(), &paths::short_name(file), 13.0, theme.text, rect.width() - 42.0);
+        let name = paths::short_name(file);
+        file_icons::file(ui.painter(), pos2(rect.left() + 17.0, center), &name, 16.0);
+        let name = elided(ui.painter(), &name, 13.0, theme.text, rect.width() - 42.0);
         ui.painter().galley(pos2(rect.left() + 32.0, center - name.size().y / 2.0), name, theme.text);
     }
     response.clicked()

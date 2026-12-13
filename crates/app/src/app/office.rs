@@ -19,7 +19,7 @@ impl App {
         let mut page = std::mem::take(&mut self.office_page);
         let mut saved = self.settings.office.clone();
         let look = (self.theme, self.motion);
-        let actions = page.show(ui, (&visitors, talks), &|id| self.details(id), &mut saved, look);
+        let actions = page.show(ui, (&visitors, talks), &|id| self.details(id), &mut saved, look, self.places());
         self.office_page = page;
         if saved != self.settings.office {
             self.change_settings(|s| s.office = saved);

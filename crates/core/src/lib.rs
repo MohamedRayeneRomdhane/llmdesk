@@ -17,6 +17,7 @@ pub mod organize;
 pub mod paths;
 mod process;
 pub mod skills;
+pub mod spending;
 mod sqlite;
 pub mod store;
 pub mod time;

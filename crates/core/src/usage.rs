@@ -1,7 +1,7 @@
 //! Plan limits, read through the official command line tools. Login files are never opened.
 
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
@@ -15,6 +15,30 @@ pub struct Limit {
     /// 0 to 100.
     pub used: f32,
     pub resets: Option<SystemTime>,
+    /// How long it counts before it starts over.
+    pub window: Option<Duration>,
+}
+
+pub const FIVE_HOURS: Duration = Duration::from_secs(5 * 3600);
+pub const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+
+impl Limit {
+    /// A limit whose reset has passed since the last check starts over.
+    pub fn used_at(&self, now: SystemTime) -> f32 {
+        if self.resets.is_some_and(|at| at < now) { 0.0 } else { self.used }
+    }
+
+    /// When it will be used up at the pace so far, if that is before it starts over.
+    pub fn runs_out(&self, now: SystemTime) -> Option<Duration> {
+        let (window, left) = (self.window?, self.resets?.duration_since(now).ok()?);
+        let passed = window.checked_sub(left)?;
+        // The first minutes say little about the rest.
+        if passed < window / 10 || self.used < 5.0 {
+            return None;
+        }
+        let remaining = passed.mul_f32((100.0 - self.used).max(0.0) / self.used);
+        (remaining < left).then_some(remaining)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,13 +141,14 @@ fn parse_claude(json: &[u8]) -> Option<Usage> {
 
     let cached = serde_json::from_slice::<State>(json).ok()?.usage?;
     let limits = cached.utilization.limits.into_iter().map(|raw| {
-        let label = match (raw.kind.as_str(), scope_name(raw.scope.as_ref())) {
-            ("session", _) => "Claude 5 hours".to_owned(),
-            ("weekly_all", _) => "Claude week".to_owned(),
-            (_, Some(scope)) => format!("{scope} week"),
-            (other, None) => format!("Claude {}", other.replace('_', " ")),
+        let (label, window) = match (raw.kind.as_str(), scope_name(raw.scope.as_ref())) {
+            ("session", _) => ("5 hours".to_owned(), Some(FIVE_HOURS)),
+            ("weekly_all", _) => ("Week".to_owned(), Some(WEEK)),
+            (kind, Some(scope)) => (format!("Week, {scope} only"), kind.starts_with("weekly").then_some(WEEK)),
+            (other, None) => (other.replace('_', " "), None),
         };
-        Limit { label, used: raw.percent.clamp(0.0, 100.0), resets: raw.resets_at.as_deref().and_then(parse_utc) }
+        let resets = raw.resets_at.as_deref().and_then(parse_utc);
+        Limit { label, used: raw.percent.clamp(0.0, 100.0), resets, window }
     });
     let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(cached.at);
     Some(Usage { limits: limits.collect(), at })
@@ -166,10 +191,18 @@ fn parse_antigravity(json: &[u8]) -> Option<Usage> {
     let groups = serde_json::from_slice::<Answer>(json).ok()?.command.data.groups;
     let limits = groups.into_iter().flat_map(|group| {
         let name = group.name.trim_end_matches(" Models").to_owned();
-        group.buckets.into_iter().map(move |bucket| Limit {
-            label: format!("{name} {}", if bucket.window == "weekly" { "week" } else { &bucket.window }),
-            used: ((1.0 - bucket.remaining_fraction) * 100.0).clamp(0.0, 100.0),
-            resets: bucket.reset_time.as_deref().and_then(parse_utc),
+        group.buckets.into_iter().map(move |bucket| {
+            let (label, window) = match bucket.window.as_str() {
+                "weekly" => ("week", Some(WEEK)),
+                "5h" => ("5 hours", Some(FIVE_HOURS)),
+                other => (other, None),
+            };
+            Limit {
+                label: format!("{name}, {label}"),
+                used: ((1.0 - bucket.remaining_fraction) * 100.0).clamp(0.0, 100.0),
+                resets: bucket.reset_time.as_deref().and_then(parse_utc),
+                window,
+            }
         })
     });
     Some(Usage { limits: limits.collect(), at: SystemTime::now() })
@@ -188,7 +221,7 @@ mod tests {
                 {"kind": "weekly_scoped", "percent": 120, "scope": {"model": {"display_name": "Opus"}}}]}}}"#;
         let usage = parse_claude(json).unwrap();
         let brief: Vec<_> = usage.limits.iter().map(|l| (l.label.as_str(), l.used, l.resets.is_some())).collect();
-        assert_eq!(brief, [("Claude 5 hours", 44.0, true), ("Claude week", 10.0, false), ("Opus week", 100.0, false)]);
+        assert_eq!(brief, [("5 hours", 44.0, true), ("Week", 10.0, false), ("Week, Opus only", 100.0, false)]);
     }
 
     #[test]
@@ -196,7 +229,24 @@ mod tests {
         let json = br#"{"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
             {"window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-20T01:20:07Z"}]}]}}}"#;
         let usage = parse_antigravity(json).unwrap();
-        assert_eq!((usage.limits[0].label.as_str(), usage.limits[0].used), ("Gemini week", 25.0));
+        assert_eq!((usage.limits[0].label.as_str(), usage.limits[0].used), ("Gemini, week", 25.0));
+    }
+
+    #[test]
+    fn warns_only_when_the_pace_is_too_quick() {
+        let now = SystemTime::now();
+        let hours = |hours: u64| Duration::from_secs(hours * 3600);
+        let limit = |used: f32, left: u64| {
+            let resets = Some(now + hours(left));
+            Limit { label: String::new(), used, resets, window: Some(FIVE_HOURS) }
+        };
+        // Two hours for 80% leave half an hour for the rest.
+        let left = limit(80.0, 3).runs_out(now).unwrap();
+        assert!((left.as_secs_f32() - 1800.0).abs() < 2.0, "{left:?}");
+        assert_eq!(limit(30.0, 3).runs_out(now), None);
+        assert_eq!(limit(90.0, 5).runs_out(now), None);
+        assert_eq!(limit(100.0, 2).runs_out(now), Some(Duration::ZERO));
+        assert_eq!(limit(60.0, 3).used_at(now + hours(4)), 0.0);
     }
 
     #[test]

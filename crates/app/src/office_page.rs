@@ -14,8 +14,9 @@ use llmdesk_rich::bold;
 
 use crate::app::Action;
 use crate::icons;
+use crate::menus::Places;
 use crate::theme::{Motion, Theme};
-use crate::widgets::{dim, elided_font, kind_icon, menu_item, menu_width, primary_button, symbol, tokens};
+use crate::widgets::{dim, elided_font, kind_icon, menu_item, menu_width, symbol, tokens};
 use crate::window::local_hours;
 
 const HEADER: f32 = 56.0;
@@ -44,6 +45,8 @@ pub struct Talk {
     pub to: String,
     pub text: String,
 }
+
+type AskDetails<'a> = dyn Fn(&str) -> Details + 'a;
 
 #[derive(Default)]
 pub struct OfficePage {
@@ -86,14 +89,15 @@ impl OfficePage {
         &mut self,
         ui: &mut Ui,
         (visitors, talks): (&[Visitor], Vec<Talk>),
-        details: &dyn Fn(&str) -> Details,
+        details: &AskDetails<'_>,
         saved: &mut store::Office,
         (theme, motion): (&Theme, Motion),
+        places: Places<'_>,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 8.0, theme.surface);
-        header(ui, area, visitors, theme, &mut actions);
+        header(ui, area, visitors, theme);
 
         let place = area.with_min_y(area.top() + HEADER).shrink2(vec2(10.0, 0.0)).with_max_y(area.bottom() - 10.0);
         let density = ui.ctx().pixels_per_point();
@@ -129,7 +133,7 @@ impl OfficePage {
         }
         let mut ui = ui.new_child(UiBuilder::new().id_salt("room").max_rect(rect));
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let hovered = self.touch(&ui, &mut office, visitors, view, (details, theme), &mut actions);
+        let hovered = self.touch(&ui, &mut office, visitors, view, (details, places, theme), &mut actions);
 
         let mut signs: Vec<Rect> = Vec::new();
         for label in office.labels() {
@@ -205,7 +209,7 @@ impl OfficePage {
         office: &mut Office,
         visitors: &[Visitor],
         view: View,
-        (details, theme): (&dyn Fn(&str) -> Details, &Theme),
+        (details, places, theme): (&AskDetails<'_>, Places<'_>, &Theme),
         actions: &mut Vec<Action>,
     ) -> Option<String> {
         let mut hovered = None;
@@ -219,7 +223,7 @@ impl OfficePage {
                         hovered = Some(person.clone());
                     }
                     self.hold(&response, person, office, view, actions);
-                    talk_to(&response, visitor, details, theme, actions);
+                    talk_to(&response, visitor, details, (places, theme), actions);
                     continue;
                 }
                 Thing::Lamp(lamp) | Thing::Switch(lamp) if office.switches.lamps[*lamp] => "Turn off the light",
@@ -283,7 +287,7 @@ fn find<'a>(visitors: &'a [Visitor], id: &str) -> Option<&'a Visitor> {
     visitors.iter().find(|visitor| visitor.guest.id == id)
 }
 
-fn header(ui: &mut Ui, area: Rect, visitors: &[Visitor], theme: &Theme, actions: &mut Vec<Action>) {
+fn header(ui: &Ui, area: Rect, visitors: &[Visitor], theme: &Theme) {
     let middle = area.top() + HEADER / 2.0;
     let left = pos2(area.left() + 22.0, middle);
     let title = ui.painter().text(left, Align2::LEFT_CENTER, "Office", bold(24.0), theme.text);
@@ -307,19 +311,14 @@ fn header(ui: &mut Ui, area: Rect, visitors: &[Visitor], theme: &Theme, actions:
         let drawn = ui.painter().text(at, Align2::LEFT_CENTER, format!("{count} {text}"), font, theme.dim);
         x = drawn.right() + 16.0;
     }
-    let new = Rect::from_min_size(pos2(area.right() - 172.0, middle - 16.0), vec2(150.0, 32.0));
-    let mut top = ui.new_child(UiBuilder::new().id_salt("new").max_rect(new));
-    if primary_button(&mut top, "New conversation", theme).clicked() {
-        actions.push(Action::NewChat(None));
-    }
 }
 
 /// Clicks, the menu and the card of one person.
 fn talk_to(
     response: &Response,
     visitor: &Visitor,
-    details: &dyn Fn(&str) -> Details,
-    theme: &Theme,
+    details: &AskDetails<'_>,
+    (places, theme): (Places<'_>, &Theme),
     actions: &mut Vec<Action>,
 ) {
     let id = &visitor.guest.id;
@@ -332,6 +331,7 @@ fn talk_to(
         if menu_item(ui, icons::CHAT, "Open", theme) {
             actions.push(Action::ShowAgent(id.clone()));
         }
+        places.menu(ui, id, true, theme, actions);
         if visitor.guest.parent.is_none() && menu_item(ui, icons::CLOSE, "Stop and close…", theme) {
             actions.push(Action::SendHome(id.clone()));
         }

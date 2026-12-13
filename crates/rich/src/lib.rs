@@ -10,7 +10,7 @@ mod parse;
 
 use egui::{Color32, FontFamily, FontId};
 
-pub use document::Document;
+pub use document::{Document, Part};
 
 /// Colours and sizes. Compared by address, so keep one per theme.
 #[derive(Debug, PartialEq)]

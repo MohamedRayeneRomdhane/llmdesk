@@ -19,6 +19,7 @@ use crate::history::SessionInfo;
 use crate::launch::{Kind, new_uuid};
 use crate::models::{Model, display_name};
 use crate::time::parse_utc;
+use crate::usage::Limit;
 
 /// A program that waits this long without work is ended. The next message starts it again.
 const IDLE: Duration = Duration::from_secs(4 * 60);
@@ -90,7 +91,7 @@ pub struct Conversation {
     /// Reported by the provider, for pickers.
     pub models: Option<(Provider, Vec<Model>)>,
     /// New plan limits, until the interface takes them.
-    pub limits: Vec<(String, f32, Option<SystemTime>)>,
+    pub limits: Vec<Limit>,
     /// Tokens in use and their limit. Zero means unknown.
     pub context: (u64, u64),
     /// Changes with every change of the items, so that drawn text can be reused.

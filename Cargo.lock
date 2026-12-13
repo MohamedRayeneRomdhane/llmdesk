@@ -1271,7 +1271,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "llmdesk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "llmdesk-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom",
  "serde",
@@ -1299,14 +1299,14 @@ dependencies = [
 
 [[package]]
 name = "llmdesk-office"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "png",
 ]
 
 [[package]]
 name = "llmdesk-rich"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "pulldown-cmark",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "llmdesk-term"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "egui",

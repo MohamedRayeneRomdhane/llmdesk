@@ -6,6 +6,7 @@ use crate::app::{Action, Page};
 use crate::icons;
 use crate::meters::Meters;
 use crate::theme::Theme;
+use crate::usage_box::UsageBox;
 use crate::widgets::symbol;
 
 pub const WIDTH: f32 = 64.0;
@@ -24,7 +25,7 @@ pub struct Content<'a> {
     pub meters: &'a Meters,
 }
 
-pub fn show(ui: &mut Ui, content: &Content<'_>, theme: &Theme) -> Vec<Action> {
+pub fn show(ui: &mut Ui, content: &Content<'_>, usage_box: &mut UsageBox, theme: &Theme) -> Vec<Action> {
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
     ui.add_space(6.0);
@@ -47,7 +48,7 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, theme: &Theme) -> Vec<Action> {
     pages.push((icons::PEOPLE, "Office", "See your agents at work (Ctrl+Shift+F)", Page::Office, None));
     pages.push((icons::WRENCH, "Tools", "Skills, MCP servers and agent definitions", Page::Tools, None));
     let jobs = (content.jobs > 0).then_some((content.jobs, theme.dim));
-    pages.push((icons::CHIP, "Models", "Models and limits", Page::Models, jobs));
+    pages.push((icons::CHIP, "Models", "Downloads, local models and what you can choose from", Page::Models, jobs));
     for (icon, label, hint, page, badge) in pages {
         let chosen = content.page == Some(page);
         if item(ui, icon, label, hint, chosen, badge, theme) {
@@ -62,9 +63,8 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, theme: &Theme) -> Vec<Action> {
     if rings.top() > ui.next_widget_position().y {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("usage").max_rect(rings));
         ui.spacing_mut().item_spacing.y = 0.0;
-        if content.meters.show_rings(&mut ui, theme) {
-            actions.push(Action::RefreshUsage);
-        }
+        let button = content.meters.show_rings(&mut ui, theme);
+        actions.extend(usage_box.show(&button, content.meters, theme));
     }
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("settings").max_rect(settings));
     let chosen = content.page == Some(Page::Settings);

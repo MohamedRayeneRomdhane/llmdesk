@@ -48,10 +48,14 @@ def main():
         for body in bodies or [f"The package contains no licence text. It is licensed under {licence}."]:
             texts.setdefault(body, []).append(f"{name} ({licence}) {where}")
 
+    icons = pathlib.Path(__file__).parent.parent / "crates/app/file-icons/LICENSE"
+    body = icons.read_text(encoding="utf-8").strip()
+    texts.setdefault(body, []).append("File icons (MIT) https://github.com/yusifaliyevpro/vscode-icons")
+
     if problems:
         sys.exit("\n".join(problems))
     with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
-        out.write("LLMDesk contains these libraries. Thank you to everyone who wrote them.\n")
+        out.write("LLMDesk contains these libraries and pictures. Thank you to everyone who wrote them.\n")
         for body, users in sorted(texts.items(), key=lambda item: item[1]):
             out.write("\n" + "=" * 100 + "\n" + "\n".join(users) + "\n" + "-" * 100 + "\n" + body + "\n")
     print(f"{len(wanted)} packages, {len(texts)} licence texts")

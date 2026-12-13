@@ -7,18 +7,17 @@ use egui::{
 };
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::organize::{Entry, Home, Section};
-use llmdesk_core::store::Axis;
 use llmdesk_core::{paths, time};
 use llmdesk_rich::bold;
 
 use crate::app::{Action, Mark, Naming, Place};
 use crate::icons;
 use crate::library::age;
+use crate::menus::{Places, new_items};
 use crate::status::{Badge, Statuses, kind_badge};
 use crate::theme::Theme;
 use crate::widgets::{
-    dim, drag_label, elided_font, icon_button, icon_button_at, line, menu_danger, menu_item, menu_width, submenu,
-    symbol,
+    dim, drag_label, elided_font, icon_button, icon_button_at, line, menu_item, menu_width, submenu, symbol,
 };
 
 pub const WIDTH: f32 = 272.0;
@@ -38,6 +37,12 @@ pub struct Content<'a> {
     pub shell: Kind,
     /// All past sessions have been read.
     pub loaded: bool,
+}
+
+impl<'a> Content<'a> {
+    fn places(&self) -> Places<'a> {
+        Places { sections: self.sections, archive: self.archive, metas: &self.statuses.chats.metas }
+    }
 }
 
 #[derive(Default)]
@@ -77,13 +82,18 @@ impl Sidebar {
             return actions;
         }
         // Only visible rows are laid out, so the length of the list does not matter.
+        let area = ui.available_rect_before_wrap();
+        let free = area.with_min_y(area.top() + rows.len() as f32 * ROW);
+        if free.is_positive() {
+            let response = ui.interact(free, Id::unique("sidebar-free"), Sense::click());
+            response.context_menu(|ui| new_items(ui, theme, &mut actions));
+        }
         let list = ScrollArea::vertical().id_salt("projects").auto_shrink([false, false]);
         list.show_rows(ui, ROW, rows.len(), |ui, range| {
             for row in &rows[range] {
                 match row {
                     Row::Project(section, open) => project(ui, section, *open, content, theme, &mut actions),
-                    Row::Entry(entry) => session(ui, entry, false, content, theme, &mut actions),
-                    Row::Archived(entry) => session(ui, entry, true, content, theme, &mut actions),
+                    Row::Entry(entry) | Row::Archived(entry) => session(ui, entry, content, theme, &mut actions),
                     Row::More(section, count) => {
                         if small_row(ui, &format!("Show {count} more"), theme) {
                             self.complete.insert(key(&section.home));
@@ -138,7 +148,7 @@ fn top(ui: &mut Ui, theme: &Theme, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 4.0;
-        let width = ui.available_width() - 2.0 * 32.0 - 8.0;
+        let width = ui.available_width() - 32.0 - 8.0;
         let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
         let lit = response.hovered() || response.has_focus();
         ui.painter().rect_filled(rect, 8.0, theme.highlight(if lit { 1.5 } else { 0.9 }));
@@ -146,15 +156,12 @@ fn top(ui: &mut Ui, theme: &Theme, actions: &mut Vec<Action>) {
         symbol(ui.painter(), pos2(rect.left() + 17.0, center), icons::ADD, 13.0, theme.accent);
         line(ui.painter(), pos2(rect.left() + 32.0, center), "New conversation", 13.5, theme.text, width - 36.0);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New conversation"));
+        response.context_menu(|ui| new_items(ui, theme, actions));
         if response.on_hover_text("Ctrl+N").clicked() {
             actions.push(Action::NewChat(None));
         }
         if icon_button(ui, icons::SEARCH, "Search everything (Ctrl+K)", theme).clicked() {
             actions.push(Action::OpenPalette);
-        }
-        let hint = "New group, for conversations that belong together but not to one folder";
-        if icon_button(ui, icons::GROUP, hint, theme).clicked() {
-            actions.push(Action::Name(Naming::Group(None)));
         }
     });
     ui.add_space(6.0);
@@ -300,14 +307,7 @@ fn project_menu(ui: &mut Ui, section: &Section, content: &Content<'_>, theme: &T
     }
 }
 
-fn session(
-    ui: &mut Ui,
-    entry: &Entry,
-    archived: bool,
-    content: &Content<'_>,
-    theme: &Theme,
-    actions: &mut Vec<Action>,
-) {
+fn session(ui: &mut Ui, entry: &Entry, content: &Content<'_>, theme: &Theme, actions: &mut Vec<Action>) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
     response.dnd_set_drag_payload(Dragged::Session(entry.id.clone()));
     drag_label(ui, &response, &entry.title, theme);
@@ -329,7 +329,9 @@ fn session(
         let button = Rect::from_center_size(pos2(right - 10.0, center), Vec2::splat(24.0));
         let id = Id::unique(("session", &entry.id, "more"));
         let more = icon_button_at(ui, button, id, icons::MORE, "More", theme);
-        egui::Popup::menu(&more).show(|ui| session_menu(ui, entry, archived, content, theme, actions));
+        egui::Popup::menu(&more).show(|ui| {
+            content.places().menu(ui, &entry.id, false, theme, actions);
+        });
         right -= 24.0;
     } else {
         let (text, color) = match badge {
@@ -352,7 +354,9 @@ fn session(
     let cut = title.elided;
     painter.galley(pos2(left, center - title.size().y / 2.0), title, theme.text);
 
-    response.context_menu(|ui| session_menu(ui, entry, archived, content, theme, actions));
+    response.context_menu(|ui| {
+        content.places().menu(ui, &entry.id, false, theme, actions);
+    });
     if response.clicked() {
         actions.push(Action::OpenSession(entry.id.clone(), Place::Tab));
     }
@@ -364,60 +368,6 @@ fn session(
     if cut || !activity.is_empty() {
         let break_line = if activity.is_empty() { "" } else { "\n" };
         response.on_hover_text(format!("{}{break_line}{activity}", entry.title));
-    }
-}
-
-fn session_menu(
-    ui: &mut Ui,
-    entry: &Entry,
-    archived: bool,
-    content: &Content<'_>,
-    theme: &Theme,
-    actions: &mut Vec<Action>,
-) {
-    menu_width(ui);
-    let id = || entry.id.clone();
-    if menu_item(ui, icons::CHAT, "Open", theme) {
-        actions.push(Action::OpenSession(id(), Place::Tab));
-    }
-    if menu_item(ui, icons::SIDEBAR, "Open beside the current one", theme) {
-        actions.push(Action::OpenSession(id(), Place::Split(Axis::Row)));
-    }
-    ui.separator();
-    if menu_item(ui, icons::RENAME, "Rename…", theme) {
-        actions.push(Action::Name(Naming::Session(id())));
-    }
-    let (which, text) = if entry.pinned { (icons::UNPIN, "Unpin") } else { (icons::PIN, "Pin to the top") };
-    if menu_item(ui, which, text, theme) {
-        actions.push(Action::Mark(id(), Mark::Pinned(!entry.pinned)));
-    }
-    submenu(ui, icons::FOLDER, "Move to", theme, |ui| {
-        menu_width(ui);
-        if menu_item(ui, icons::FOLDER, "Its own folder", theme) {
-            actions.push(Action::Mark(id(), Mark::Home(None)));
-        }
-        for section in content.sections.iter().filter(|section| !section.entries.contains(entry)).take(15) {
-            let which = if matches!(section.home, Home::Group(_)) { icons::GROUP } else { icons::FOLDER };
-            if menu_item(ui, which, &section.name, theme) {
-                actions.push(Action::Mark(id(), Mark::Home(Some(section.home.clone()))));
-            }
-        }
-        if menu_item(ui, icons::ADD, "New group…", theme) {
-            actions.push(Action::Name(Naming::Group(Some(id()))));
-        }
-    });
-    let text = if archived { "Take out of the archive" } else { "Archive" };
-    if menu_item(ui, icons::ARCHIVE, text, theme) {
-        actions.push(Action::Mark(id(), Mark::Archived(!archived)));
-    }
-    if menu_item(ui, icons::COPY, "Copy session ID", theme) {
-        ui.ctx().copy_text(entry.id.clone());
-    }
-    if content.statuses.chats.metas.iter().any(|meta| meta.id == entry.id) {
-        ui.separator();
-        if menu_danger(ui, icons::DELETE, "Delete…", theme) {
-            actions.push(Action::DeleteChat(id()));
-        }
     }
 }
 

@@ -3,20 +3,24 @@
 A light native Windows app to talk to and manage AI agents in one place: Claude (through Claude Code), Gemini (through
 the Antigravity CLI) and local models (through Ollama).
 
-![A conversation that three models took part in](docs/images/conversation.png)
+![A conversation between the files of its project and what its agents are doing](docs/images/conversation.png)
 
 - **One layout for everything.** Switch between Claude, Gemini and a local model in the middle of a conversation.
   Markdown, code colours, formulas, pictures and file attachments work with all of them.
 - **Organised.** Projects, workspaces, tabs and splits. The overview shows who works, who needs you and what is done.
-- **Everything beside the conversation.** Files with an editor, terminals, usage limits, and one page for skills, MCP
-  servers and agent definitions.
+- **Everything beside the conversation.** Files with an editor, terminals, and one page for skills, MCP servers and
+  agent definitions. What the agents are doing, step by step.
+- **No surprises with limits.** Click the usage ring at the bottom left to see what is left of each plan, whether it
+  will last at this pace, and which models and projects used the tokens.
 - **An office.** The same agents as small people whose real work you can watch.
 - **Light.** Opens in about a quarter of a second, uses about 115 MB and next to no processor time while idle.
   There is no browser inside.
 
+![Usage limits, and where the tokens went](docs/images/usage.png)
+
 ![The office](docs/images/office.png)
 
-*Both pictures show sample data.*
+*All pictures show sample data.*
 
 ## Install
 
@@ -25,7 +29,8 @@ You need 64-bit Windows (made and tested on Windows 11, not tried on 10) and at 
 [Antigravity CLI](https://antigravity.google/docs/cli), [Ollama](https://ollama.com/download).
 LLMDesk shows what it finds, and opens the programs for you to sign in. It never sees your sign-in.
 
-Unpack the zip anywhere and start `llmdesk.exe`. Settings and conversations are kept in the folder `data` beside it, so
+Download the zip from the [releases](https://github.com/MohamedRayeneRomdhane/llmdesk/releases), unpack it anywhere and
+start `llmdesk.exe`. Settings and conversations are kept in the folder `data` beside it, so
 deleting the folder removes everything. Or run `install.cmd` for an entry in the Start menu, and `uninstall.cmd` to
 remove it again. Neither needs an administrator or touches the registry.
 
@@ -52,8 +57,11 @@ checksum beside the zip first.
 | Ctrl+Shift+B / Ctrl+Shift+A | Show or hide the project list / what the agents are doing |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Text size |
 
-In a terminal: select and Ctrl+C or right-click to copy, right-click to paste, Ctrl+click to open a
-link, Shift+drag to select while a program uses the mouse.
+Right-click anything for what can be done with it: conversations, tabs, messages, selected text, code, formulas,
+files, terminals, people in the office. Drag tabs to sort them.
+
+In a terminal: select and Ctrl+C to copy, Ctrl+V to paste, Ctrl+click to open a link. Hold Shift to select or to open
+the menu while a program uses the mouse.
 
 ## The office
 
@@ -109,7 +117,9 @@ so a test does not touch your own tabs.
 ## Licence
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer. The libraries inside have their own licences, listed
-in `THIRD-PARTY-LICENSES.txt` in the zip.
+in `THIRD-PARTY-LICENSES.txt` in the zip. The file icons are from
+[vscode-icons](https://github.com/yusifaliyevpro/vscode-icons) by Mhammed Talhaouy and Yusif Aliyev, under the
+[MIT licence](crates/app/file-icons/LICENSE), with lighter folders and without the Claude logo.
 
 LLMDesk is an independent project. It is not made, endorsed or supported by Anthropic, Google or Ollama. It starts their
 unmodified programs with your own accounts, and their terms apply to what you do with them.

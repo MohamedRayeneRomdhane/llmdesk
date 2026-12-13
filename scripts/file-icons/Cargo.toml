@@ -1,0 +1,12 @@
+# Not part of the app: draws its file icons once, so that LLMDesk needs no SVG library.
+[package]
+name = "file-icons"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+png = "0.17"
+resvg = { version = "0.45", default-features = false }
+
+[workspace]

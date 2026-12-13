@@ -14,8 +14,9 @@ use llmdesk_core::paths;
 
 use super::{Env, picker};
 use crate::app::Action;
-use crate::icons;
+use crate::menus::text_menu;
 use crate::widgets::{chip, elided, icon_button, icon_button_at, line, menu_item, symbol};
+use crate::{file_icons, icons};
 
 #[derive(Default)]
 pub struct Composer {
@@ -44,14 +45,14 @@ impl Suggestions {
         }
     }
 
-    /// Name, detail and symbol.
-    fn row(&self, index: usize) -> (&str, &str, &'static str) {
+    /// Name, detail and symbol. Files have their own icons.
+    fn row(&self, index: usize) -> (&str, &str, Option<&'static str>) {
         match self {
-            Self::Commands(list) => (&list[index].0, &list[index].1, icons::BOLT),
+            Self::Commands(list) => (&list[index].0, &list[index].1, Some(icons::BOLT)),
             Self::Files(files, list) => {
                 let path = &files[list[index]];
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                (name, folder, icons::DOCUMENT)
+                (name, folder, None)
             }
         }
     }
@@ -61,6 +62,13 @@ impl Composer {
     pub fn set(&mut self, text: String) {
         self.text = text;
         self.cursor_to_end = true;
+    }
+
+    /// Puts a part of the conversation above what is being written.
+    pub fn quote(&mut self, text: &str) {
+        let lines: Vec<String> = text.trim().lines().map(|line| format!("> {line}").trim_end().to_owned()).collect();
+        let before = if self.text.trim().is_empty() { String::new() } else { format!("{}\n\n", self.text.trim_end()) };
+        self.set(format!("{before}{}\n\n", lines.join("\n")));
     }
 
     pub fn attach(&mut self, file: PathBuf) {
@@ -169,7 +177,7 @@ impl Composer {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             self.attachments(ui, env);
-            self.text_field(ui, id, chat, env);
+            self.text_field(ui, id, chat, env, &mut actions);
             ui.horizontal(|ui| {
                 ui.set_height(30.0);
                 let hint = "Add files or pictures. You can also drop or paste them.";
@@ -222,7 +230,7 @@ impl Composer {
         }
     }
 
-    fn text_field(&mut self, ui: &mut Ui, id: Id, chat: &Conversation, env: &Env<'_>) {
+    fn text_field(&mut self, ui: &mut Ui, id: Id, chat: &Conversation, env: &Env<'_>, actions: &mut Vec<Action>) {
         let hint = match (chat.state() != State::Idle, chat.items.is_empty()) {
             (true, _) => "Write the next message. It is sent when this answer is done.",
             (_, true) => "Ask anything. Type / for commands and @ for files.",
@@ -239,6 +247,12 @@ impl Composer {
                 .desired_rows(1)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
             let mut output = edit.show(ui);
+            text_menu(&output.response, &self.text, env.theme, |ui| {
+                ui.separator();
+                if menu_item(ui, icons::ATTACH, "Add files…", env.theme) {
+                    actions.push(Action::AttachFiles(chat.meta.id.clone()));
+                }
+            });
             if std::mem::take(&mut self.cursor_to_end) {
                 let end = CCursor::new(self.text.chars().count());
                 output.state.cursor.set_char_range(Some(CCursorRange::one(end)));
@@ -285,14 +299,15 @@ impl Composer {
         ui.horizontal_wrapped(|ui| {
             for (index, file) in self.files.iter().enumerate() {
                 let picture = env.thumbs.size(ui.ctx(), file).and_then(|_| env.thumbs.texture(file));
-                let name = elided(ui.painter(), &paths::short_name(file), 13.0, theme.text, 180.0);
+                let file_name = paths::short_name(file);
+                let name = elided(ui.painter(), &file_name, 13.0, theme.text, 180.0);
                 let (rect, response) = ui.allocate_exact_size(vec2(name.size().x + 66.0, 34.0), Sense::hover());
                 let center = rect.center().y;
                 ui.painter().rect_filled(rect, 9.0, theme.highlight(0.9));
                 let icon = Rect::from_center_size(pos2(rect.left() + 19.0, center), Vec2::splat(26.0));
                 match picture {
                     Some(texture) => egui::Image::new((texture, icon.size())).corner_radius(5).paint_at(ui, icon),
-                    None => symbol(ui.painter(), icon.center(), icons::DOCUMENT, 14.0, theme.dim),
+                    None => file_icons::file(ui.painter(), icon.center(), &file_name, 18.0),
                 }
                 ui.painter().galley(pos2(rect.left() + 37.0, center - name.size().y / 2.0), name, theme.text);
                 let close = Rect::from_center_size(pos2(rect.right() - 14.0, center), Vec2::splat(20.0));
@@ -363,7 +378,11 @@ impl Composer {
                 }
                 let (name, detail, which) = list.row(index);
                 let center = row.center().y;
-                symbol(&painter, pos2(row.left() + 16.0, center), which, 12.0, theme.dim);
+                let at = pos2(row.left() + 16.0, center);
+                match which {
+                    Some(which) => symbol(&painter, at, which, 12.0, theme.dim),
+                    None => file_icons::file(&painter, at, name, 16.0),
+                }
                 let end = line(&painter, pos2(row.left() + 32.0, center), name, 13.5, theme.text, size.x * 0.5);
                 line(&painter, pos2(end + 10.0, center), detail, 12.0, theme.dim, row.right() - end - 18.0);
                 if response.clicked() {
@@ -477,6 +496,16 @@ mod tests {
         let files: Vec<String> = ["app/lib.rs", "src/app.rs", "src/map.rs", "x.txt"].map(str::to_owned).into();
         let names: Vec<&str> = find_files(&files, "app", 5).into_iter().map(|index| files[index].as_str()).collect();
         assert_eq!(names, ["src/app.rs", "app/lib.rs"]);
+    }
+
+    #[test]
+    fn quotes_go_above_the_answer() {
+        let mut composer = Composer::default();
+        composer.quote("one\n\ntwo\n");
+        assert_eq!(composer.text, "> one\n>\n> two\n\n");
+        composer.set("Why?".into());
+        composer.quote("three");
+        assert_eq!(composer.text, "Why?\n\n> three\n\n");
     }
 
     #[test]

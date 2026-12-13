@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::launch::Kind;
 use crate::models::{Effort, Model, display_name};
+use crate::usage::Limit;
 
 pub use conversation::{Conversation, Meta, State, Store, import};
 pub use tools::{ToolKind, kind_of};
@@ -299,7 +300,7 @@ pub enum Event {
         size: u64,
     },
     /// Plan limits as percentages with their reset time: five hours, seven days.
-    Limits(Vec<(String, f32, Option<SystemTime>)>),
+    Limits(Vec<Limit>),
     /// The answer is complete.
     Done {
         tokens: u64,

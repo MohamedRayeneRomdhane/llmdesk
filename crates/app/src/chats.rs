@@ -10,12 +10,11 @@ use egui::Context;
 use llmdesk_core::chat::{self, Choice, Conversation, Item, Meta, Provider, State, Store};
 use llmdesk_core::history::SessionInfo;
 use llmdesk_core::launch::Kind;
+use llmdesk_core::usage::Limit;
 use llmdesk_core::{claude, files};
 
 type Followed = Receiver<(SystemTime, Vec<Item>)>;
 
-/// Name, percentage used, and when it starts over.
-pub type Limit = (String, f32, Option<SystemTime>);
 type Imported = Result<Vec<Item>, String>;
 
 pub struct Chats {

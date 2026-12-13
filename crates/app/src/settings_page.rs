@@ -1,6 +1,6 @@
 //! Settings, and a list of what the keyboard can do.
 
-use egui::{ComboBox, Grid, RichText, Slider, Ui, vec2};
+use egui::{CollapsingHeader, ComboBox, Grid, RichText, Slider, Ui, vec2};
 use llmdesk_core::launch::Kind;
 use llmdesk_core::paths;
 use llmdesk_core::store::{Settings, Theme as ThemeChoice};
@@ -80,7 +80,8 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, motion: Motion, kinds: &[Kind]
                 ui.label(dim(paths::data_dir().display().to_string(), theme));
             });
         });
-        group(ui, "Keyboard", theme, |ui| {
+        // Long, and rarely needed.
+        CollapsingHeader::new(RichText::new("Keyboard shortcuts").font(bold(15.0))).show(ui, |ui| {
             Grid::new("keys").num_columns(2).spacing(vec2(28.0, 6.0)).show(ui, |ui| {
                 for (keys, what) in KEYS {
                     ui.label(RichText::new(keys).font(bold(13.0)));
@@ -89,6 +90,7 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, motion: Motion, kinds: &[Kind]
                 }
             });
         });
+        ui.add_space(12.0);
         ui.label(dim(format!("LLMDesk {}", env!("CARGO_PKG_VERSION")), theme));
     });
     actions

@@ -13,7 +13,7 @@ use egui::output::IMEOutput;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Color32, CursorIcon, Event, EventFilter, FontId, ImeEvent, MouseWheelUnit, OpenUrl, PointerButton, Pos2, Rect,
-    Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2,
+    Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::palette::{DARK, Scheme};
@@ -158,10 +158,7 @@ impl TerminalView {
                 return;
             }
         }
-        // Shift keeps native selection available while a program captures the mouse.
-        let captured = mode.intersects(TermMode::MOUSE_MODE)
-            && mode.contains(TermMode::SGR_MOUSE)
-            && !ui.input(|i| i.modifiers.shift);
+        let captured = takes_mouse(ui, session);
 
         if response.hovered() {
             let to_lines = |unit, y: f32| match unit {
@@ -207,11 +204,6 @@ impl TerminalView {
             session.touch();
         } else if response.clicked() {
             select(session, None);
-        } else if response.secondary_clicked() {
-            // Same as Windows Terminal: copy a selection, otherwise paste.
-            if !copy_selection(ui, session) {
-                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
-            }
         }
     }
 
@@ -345,10 +337,20 @@ fn keyboard(ui: &Ui, session: &Session, paste_image_keys: &'static [u8]) {
     }
 }
 
+/// Whether a program in the terminal wants the mouse for itself. Shift keeps it from doing so.
+pub fn takes_mouse(ui: &Ui, session: &Session) -> bool {
+    let mode = session.mode();
+    mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !ui.input(|i| i.modifiers.shift)
+}
+
+/// The text a user marked.
+pub fn selected(session: &Session) -> Option<String> {
+    session.term.lock().selection_to_string().filter(|text| !text.is_empty())
+}
+
 /// Copies and clears the selection. Returns false when nothing is selected.
-fn copy_selection(ui: &Ui, session: &Session) -> bool {
-    let selected = session.term.lock().selection_to_string().filter(|text| !text.is_empty());
-    let Some(text) = selected else { return false };
+pub fn copy_selection(ui: &Ui, session: &Session) -> bool {
+    let Some(text) = selected(session) else { return false };
     ui.ctx().copy_text(text);
     select(session, None);
     true

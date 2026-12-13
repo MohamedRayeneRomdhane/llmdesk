@@ -44,6 +44,8 @@ pub struct Env<'a> {
     pub focused: bool,
     /// A dialog is open in front.
     pub covered: bool,
+    /// A line with its name and buttons. A single conversation has them beside the tabs.
+    pub has_header: bool,
     /// Offered for new conversations.
     pub folders: &'a [PathBuf],
     /// Recent work, offered under an empty conversation.
@@ -86,7 +88,7 @@ impl ChatView {
         if chat.items.is_empty() {
             return self.empty(ui, chat, env);
         }
-        let mut actions = header(ui, chat, env);
+        let mut actions = if env.has_header { header(ui, chat, env) } else { Vec::new() };
         let width = (ui.available_width() - 36.0).clamp(120.0, 808.0);
         let before = chat.items.len();
         let bottom = Panel::bottom(ui.scope_id().with("composer")).frame(Frame::NONE).show_separator_line(false);
@@ -113,6 +115,9 @@ impl ChatView {
             self.transcript.show_end();
         }
         actions.extend(self.transcript.show(ui, chat, env));
+        if let Some(text) = self.transcript.quoted.take() {
+            self.composer.quote(&text);
+        }
         actions
     }
 
@@ -168,13 +173,7 @@ fn header(ui: &mut Ui, chat: &Conversation, env: &Env<'_>) -> Vec<Action> {
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme.line.gamma_multiply(0.7)));
     let builder = UiBuilder::new().id_salt("header").layout(Layout::right_to_left(Align::Center));
     let mut bar = ui.new_child(builder.max_rect(rect.shrink2(vec2(14.0, 4.0))));
-    bar.spacing_mut().item_spacing.x = 4.0;
-    let more = icon_button(&mut bar, icons::MORE, "More", theme);
-    Popup::menu(&more).show(|ui| menu(ui, chat, theme, &mut actions));
-    if icon_button(&mut bar, icons::PEOPLE, "Show what its agents are doing (Ctrl+Shift+A)", theme).clicked() {
-        actions.push(Action::ToggleActivity);
-    }
-    context(&mut bar, chat.context, theme);
+    controls(&mut bar, chat, theme, &mut actions);
 
     let space = bar.available_rect_before_wrap();
     let (painter, center) = (ui.painter(), rect.center().y);
@@ -184,6 +183,20 @@ fn header(ui: &mut Ui, chat: &Conversation, env: &Env<'_>) -> Vec<Action> {
     symbol(painter, pos2(end + 11.0, center), icons::CHEVRON_RIGHT, 8.0, theme.dim);
     line(painter, pos2(end + 21.0, center), env.title, 13.5, theme.text, space.right() - end - 26.0);
     actions
+}
+
+/// The width `controls` need.
+pub const CONTROLS: f32 = 148.0;
+
+/// The buttons of a conversation, from the right.
+pub fn controls(ui: &mut Ui, chat: &Conversation, theme: &Theme, actions: &mut Vec<Action>) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let more = icon_button(ui, icons::MORE, "More", theme);
+    Popup::menu(&more).show(|ui| menu(ui, chat, theme, actions));
+    if icon_button(ui, icons::PEOPLE, "Show what its agents are doing (Ctrl+Shift+A)", theme).clicked() {
+        actions.push(Action::ToggleActivity);
+    }
+    context(ui, chat.context, theme);
 }
 
 fn menu(ui: &mut Ui, chat: &Conversation, theme: &Theme, actions: &mut Vec<Action>) {

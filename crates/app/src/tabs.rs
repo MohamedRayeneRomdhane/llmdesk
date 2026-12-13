@@ -4,10 +4,11 @@ use egui::{Align2, FontId, Id, Painter, Popup, Rect, Response, Sense, Ui, pos2, 
 use llmdesk_core::launch::Kind;
 
 use crate::app::{Action, Naming};
-use crate::icons;
+use crate::menus::{Places, new_items};
 use crate::status::{Badge, kind_badge};
 use crate::theme::{Motion, Theme};
-use crate::widgets::{elided, line, menu_danger, menu_item, symbol};
+use crate::widgets::{elided, line, menu_danger, menu_item, menu_width, submenu, symbol};
+use crate::{file_icons, icons};
 
 pub const HEIGHT: f32 = 38.0;
 const MAX_TAB: f32 = 220.0;
@@ -20,6 +21,8 @@ pub struct TabInfo {
     pub title: String,
     pub kind: Kind,
     pub badge: Badge,
+    /// The conversation or session inside.
+    pub id: Option<String>,
 }
 
 pub struct SpaceInfo {
@@ -29,21 +32,23 @@ pub struct SpaceInfo {
     pub badge: Badge,
 }
 
-/// `active` is `None` while a page covers the tabs.
+/// `active` is `None` while a page covers the tabs. `kept` is left free at the right end.
 pub fn show(
     ui: &mut Ui,
     (spaces, space): (&[SpaceInfo], usize),
     tabs: &[TabInfo],
     active: Option<usize>,
-    theme: &Theme,
-    motion: Motion,
+    (places, kept): (Places<'_>, f32),
+    (theme, motion): (&Theme, Motion),
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
 
     let toggle = switcher(ui, strip, spaces, space, theme, &mut actions);
-    let space = strip.width() - toggle.width() - BUTTON - 8.0;
+    let others: Vec<(usize, &str)> =
+        spaces.iter().enumerate().filter(|(at, _)| *at != space).map(|(at, space)| (at, space.name.as_str())).collect();
+    let space = strip.width() - toggle.width() - BUTTON - 8.0 - kept;
     let width = (space / tabs.len().max(1) as f32).clamp(MIN_TAB, MAX_TAB);
     // With very many tabs, slide the strip so the active one stays visible.
     let overflow = (width * tabs.len() as f32 - space).max(0.0);
@@ -55,8 +60,18 @@ pub fn show(
     for (index, tab) in tabs.iter().enumerate() {
         let left = area.left() + index as f32 * width - shift;
         let rect = Rect::from_min_size(pos2(left, strip.top()), vec2(width, HEIGHT));
-        if let Some(action) = tab_button(ui, &clipped, rect, area, index, tab, Some(index) == active, theme, motion) {
-            actions.push(action);
+        let response =
+            tab_button(ui, &clipped, rect, area, index, tab, Some(index) == active, theme, motion, &mut actions);
+        let Some(response) = response else { continue };
+        response.context_menu(|ui| tab_menu(ui, index, tab, tabs.len(), &others, places, theme, &mut actions));
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            // Changes places as soon as the pointer is over another tab.
+            let over = ((pointer.x - area.left() + shift) / width).floor().max(0.0) as usize;
+            if over != index && over < tabs.len() {
+                actions.push(Action::MoveTab(index, over));
+            }
         }
     }
     if let Some(active) = active {
@@ -67,7 +82,9 @@ pub fn show(
 
     let end = area.left() + (width * tabs.len() as f32).min(space);
     let new = Rect::from_min_size(pos2(end, strip.top()), vec2(BUTTON, HEIGHT));
-    if button(ui, new, "new", theme, motion).on_hover_text("New conversation (Ctrl+N)").clicked() {
+    let plus = button(ui, new, "new", theme, motion);
+    plus.context_menu(|ui| new_items(ui, theme, &mut actions));
+    if plus.on_hover_text("New conversation (Ctrl+N)").clicked() {
         actions.push(Action::NewChat(None));
     }
     symbol(ui.painter(), new.center(), icons::ADD, 13.0, theme.dim);
@@ -160,13 +177,14 @@ fn tab_button(
     active: bool,
     theme: &Theme,
     motion: Motion,
-) -> Option<Action> {
+    actions: &mut Vec<Action>,
+) -> Option<Response> {
     let visible = rect.intersect(area);
     if !visible.is_positive() {
         return None;
     }
     let id = Id::unique(("tab", tab.key));
-    let response = ui.interact(visible, id, Sense::click());
+    let response = ui.interact(visible, id, Sense::click_and_drag());
     let close = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(20.0, 20.0));
     let close_response = ui.interact(close.intersect(area), id.with("close"), Sense::click());
     let hovered = response.hovered() || close_response.hovered();
@@ -175,7 +193,11 @@ fn tab_button(
     painter.rect_filled(rect.shrink2(vec2(2.0, 4.0)), 7.0, theme.highlight(strength * if active { 0.8 } else { 0.5 }));
 
     let mark = pos2(rect.left() + 18.0, rect.center().y);
-    kind_badge(painter, mark, tab.kind, tab.badge, theme.chrome, theme);
+    if tab.kind == Kind::File {
+        file_icons::file(painter, mark, tab.title.trim_start_matches("• "), 16.0);
+    } else {
+        kind_badge(painter, mark, tab.kind, tab.badge, theme.chrome, theme);
+    }
     let text_color = if active { theme.text } else { theme.dim };
     let left = rect.left() + 33.0;
     let right = if hovered || active { close.left() - 4.0 } else { rect.right() - 10.0 };
@@ -189,11 +211,48 @@ fn tab_button(
         symbol(painter, close.center(), icons::CLOSE, 9.5, theme.dim);
     }
     if close_response.clicked() || response.middle_clicked() {
-        return Some(Action::CloseTab(index));
+        actions.push(Action::CloseTab(index));
+    } else if response.clicked() {
+        actions.push(Action::SelectTab(index));
     }
-    let clicked = response.clicked();
-    response.on_hover_text(&tab.title);
-    clicked.then_some(Action::SelectTab(index))
+    Some(response.on_hover_text(&tab.title))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tab_menu(
+    ui: &mut Ui,
+    index: usize,
+    tab: &TabInfo,
+    count: usize,
+    spaces: &[(usize, &str)],
+    places: Places<'_>,
+    theme: &Theme,
+    actions: &mut Vec<Action>,
+) {
+    menu_width(ui);
+    if tab.id.as_ref().is_some_and(|id| places.menu(ui, id, true, theme, actions)) {
+        ui.separator();
+    }
+    submenu(ui, icons::LAYERS, "Send to workspace", theme, |ui| {
+        menu_width(ui);
+        for (at, name) in spaces {
+            if menu_item(ui, icons::LAYERS, name, theme) {
+                actions.push(Action::SendTab(index, Some(*at)));
+            }
+        }
+        if menu_item(ui, icons::ADD, "A new one", theme) {
+            actions.push(Action::SendTab(index, None));
+        }
+    });
+    if menu_item(ui, icons::CLOSE, "Close tab", theme) {
+        actions.push(Action::CloseTab(index));
+    }
+    if count > 1 && menu_item(ui, icons::CLOSE, "Close other tabs", theme) {
+        actions.push(Action::CloseTabs((0..count).filter(|at| *at != index).collect()));
+    }
+    if index + 1 < count && menu_item(ui, icons::CLOSE, "Close tabs to the right", theme) {
+        actions.push(Action::CloseTabs((index + 1..count).collect()));
+    }
 }
 
 fn button(ui: &Ui, rect: Rect, id: &str, theme: &Theme, motion: Motion) -> Response {

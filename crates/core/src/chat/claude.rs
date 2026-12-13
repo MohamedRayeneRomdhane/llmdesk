@@ -18,6 +18,7 @@ use super::{
 };
 use crate::launch::{Kind, new_uuid};
 use crate::models::{Effort, Model};
+use crate::usage::{FIVE_HOURS, Limit, WEEK};
 use crate::{claude, ollama, process};
 
 pub struct Claude {
@@ -319,13 +320,15 @@ fn model(value: &Value) -> Option<Model> {
     Some(Model { id: id.to_owned(), name: text(value, "displayName").to_owned(), efforts })
 }
 
-fn limits(windows: &Value) -> Vec<(String, f32, Option<SystemTime>)> {
-    let window = |name: &str, label: &str| {
+fn limits(windows: &Value) -> Vec<Limit> {
+    // The same names as in `usage`, so that both update the same entries.
+    let window = |name: &str, label: &str, length: Duration| {
         let window = windows.get(name)?;
         let resets = window["resetsAt"].as_u64().map(|at| SystemTime::UNIX_EPOCH + Duration::from_secs(at));
-        Some((label.to_owned(), window["utilization"].as_f64()? as f32 * 100.0, resets))
+        let used = window["utilization"].as_f64()? as f32 * 100.0;
+        Some(Limit { label: label.to_owned(), used, resets, window: Some(length) })
     };
-    [window("five_hour", "5 hours"), window("seven_day", "Week")].into_iter().flatten().collect()
+    [window("five_hour", "5 hours", FIVE_HOURS), window("seven_day", "Week", WEEK)].into_iter().flatten().collect()
 }
 
 fn ask(request: &Value) -> Ask {

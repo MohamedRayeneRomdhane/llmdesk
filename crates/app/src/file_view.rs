@@ -14,12 +14,13 @@ use egui::{
 use llmdesk_core::chat::image_type;
 use llmdesk_core::files::{self, TextFile};
 use llmdesk_core::paths;
-use llmdesk_rich::{Document, Style, code};
+use llmdesk_rich::{Document, Part, Style, code};
 
 use crate::app::Action;
-use crate::icons;
+use crate::menus::{part_items, selected_text, text_menu};
 use crate::theme::Theme;
-use crate::widgets::{dim, elided, icon_button, primary_button, symbol};
+use crate::widgets::{dim, elided, icon_button, menu_item, menu_width, primary_button};
+use crate::{file_icons, icons};
 
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::S);
 const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::F);
@@ -54,6 +55,8 @@ pub struct FileView {
     conflict: bool,
     problem: Option<String>,
     find: Option<Find>,
+    /// What the last click with the right button was on, and what was selected.
+    target: (Option<Part>, String),
 }
 
 #[derive(Default)]
@@ -81,6 +84,7 @@ impl FileView {
             conflict: false,
             problem: None,
             find: None,
+            target: (None, String::new()),
         }
     }
 
@@ -165,9 +169,7 @@ impl FileView {
             self.save(false);
         }
         if active && ui.input_mut(|i| i.consume_shortcut(&FIND)) && matches!(self.state, State::Text(_)) {
-            let query = self.find.take().map(|find| find.query).unwrap_or_default();
-            self.find = Some(Find { query, focus: true, ..Find::default() });
-            self.show_preview = false;
+            self.open_find();
         }
         let top = Panel::top(ui.scope_id().with("title")).frame(Frame::NONE).exact_size(38.0);
         top.show(ui, |ui| self.title(ui, theme, &mut actions));
@@ -194,6 +196,12 @@ impl FileView {
             State::Text(_) => self.editor(ui, size, active, theme, jump),
         }
         actions
+    }
+
+    fn open_find(&mut self) {
+        let query = self.find.take().map(|find| find.query).unwrap_or_default();
+        self.find = Some(Find { query, focus: true, ..Find::default() });
+        self.show_preview = false;
     }
 
     fn title(&mut self, ui: &mut Ui, theme: &Theme, actions: &mut Vec<Action>) {
@@ -225,8 +233,9 @@ impl FileView {
                 let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
                 let center = rect.center().y;
                 let painter = ui.painter_at(rect);
-                symbol(&painter, pos2(rect.left() + 18.0, center), icons::DOCUMENT, 14.0, theme.dim);
-                let name = paths::short_name(&self.path) + if unsaved { " •" } else { "" };
+                let name = paths::short_name(&self.path);
+                file_icons::file(&painter, pos2(rect.left() + 18.0, center), &name, 18.0);
+                let name = name + if unsaved { " •" } else { "" };
                 let name = elided(&painter, &name, 14.0, theme.text, rect.width() - 40.0);
                 let end = rect.left() + 34.0 + name.size().x;
                 painter.galley(pos2(rect.left() + 34.0, center - name.size().y / 2.0), name, theme.text);
@@ -289,6 +298,7 @@ impl FileView {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let edit = TextEdit::singleline(&mut find.query).hint_text("Find").desired_width(220.0);
                 let edit = ui.add(edit.margin(vec2(8.0, 5.0)));
+                text_menu(&edit, &find.query, theme, |_| {});
                 if std::mem::take(&mut find.focus) {
                     edit.request_focus();
                 }
@@ -335,6 +345,7 @@ impl FileView {
             let text = self.text.strip_prefix("---\n").and_then(|rest| Some(rest.split_once("\n---\n")?.1));
             Document::new(text.unwrap_or(&self.text))
         });
+        let area = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("rendered"), egui::Sense::hover());
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let area = ui.available_width();
             let width = (area - 48.0).min(760.0);
@@ -343,15 +354,29 @@ impl FileView {
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     ui.add_space(18.0);
-                    document.show(ui, Style { palette: theme.rich, size });
+                    let part = document.show(ui, Style { palette: theme.rich, size });
+                    if ui.input(|i| i.pointer.secondary_clicked()) {
+                        self.target = (part, selected_text(ui.ctx()));
+                    }
                     ui.add_space(30.0);
                 });
             });
+        });
+        area.container_context_menu(|ui| {
+            menu_width(ui);
+            part_items(ui, self.target.0.as_ref(), &self.target.1, theme);
+            if menu_item(ui, icons::COPY, "Copy everything", theme) {
+                ui.ctx().copy_text(self.text.clone());
+            }
+            if menu_item(ui, icons::EDIT, "Edit the text", theme) {
+                self.show_preview = false;
+            }
         });
     }
 
     fn editor(&mut self, ui: &mut Ui, size: f32, active: bool, theme: &Theme, jump: Option<Range<usize>>) {
         let language = code::of_file(&self.path.to_string_lossy()).to_owned();
+        let (mut save, mut find, unsaved) = (false, false, self.is_unsaved());
         let cached = &mut self.job;
         let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
             let text = buffer.as_str();
@@ -383,6 +408,11 @@ impl FileView {
                 .min_size(room)
                 .layouter(&mut layouter);
             let mut output = edit.show(ui);
+            text_menu(&output.response, &self.text, theme, |ui| {
+                ui.separator();
+                find = menu_item(ui, icons::SEARCH, "Find…", theme);
+                save = unsaved && menu_item(ui, icons::DONE, "Save", theme);
+            });
             let clip = ui.clip_rect();
             let font = FontId::monospace(size * 0.92);
             let rows = &output.galley.rows;
@@ -425,6 +455,11 @@ impl FileView {
                 ui.memory_mut(|memory| memory.request_focus(id));
             }
         });
+        if find {
+            self.open_find();
+        } else if save {
+            self.save(false);
+        }
     }
 
     /// Only lays out the lines on screen.

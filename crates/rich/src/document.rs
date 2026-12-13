@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align, Color32, CursorIcon, FontId, Frame, Galley, Label, Layout, Margin, OpenUrl, Rect, Response, ScrollArea,
-    Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align, Color32, CursorIcon, FontId, Frame, Galley, Id, Label, Layout, Margin, OpenUrl, Rect, ScrollArea, Sense,
+    Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use pulldown_cmark::Alignment;
 
@@ -14,6 +14,15 @@ use crate::parse::{Block, Content, Marker, Section, Span, sections};
 use crate::{CHECK, COPY, Palette, Style, bold, code, icon};
 
 const INDENT: f32 = 22.0;
+
+/// What is more than plain text in a document.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Link(String),
+    Code(String),
+    /// As LaTeX.
+    Formula(String),
+}
 
 /// A text that is shown again and again, and may grow at its end.
 #[derive(Default)]
@@ -84,22 +93,28 @@ impl Document {
         self.sections.truncate(count);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, style: Style) {
+    /// Returns what was clicked with the right button, if it is more than plain text.
+    pub fn show(&mut self, ui: &mut Ui, style: Style) -> Option<Part> {
         if !self.style.is_some_and(|known| known.is_same(&style)) {
             self.style = Some(style);
             self.sections.clear();
             self.parse(style);
         }
-        let mut first = true;
+        let (mut first, mut part) = (true, None);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         for (index, section) in self.sections.iter_mut().enumerate() {
             for (inner, ready) in section.blocks.iter_mut().enumerate() {
                 if !std::mem::take(&mut first) {
                     ui.add_space(ready.space_above(style.size));
                 }
-                ui.push_id((index, inner), |ui| ready.show(ui, &style));
+                let clicked = ui.push_id((index, inner), |ui| {
+                    ready.show(ui, &style);
+                    secondary_clicked(ui, ui.min_rect()).then(|| ready.part()).flatten()
+                });
+                part = part.or(clicked.inner).or_else(|| link_part(ui));
             }
         }
+        part
     }
 }
 
@@ -124,6 +139,14 @@ impl Ready {
             }
         };
         Self { block, view }
+    }
+
+    fn part(&self) -> Option<Part> {
+        match &self.block.content {
+            Content::Code { text, .. } => Some(Part::Code(text.clone())),
+            Content::Math(latex) => Some(Part::Formula(latex.clone())),
+            _ => None,
+        }
     }
 
     fn space_above(&self, size: f32) -> f32 {
@@ -194,10 +217,9 @@ impl Ready {
                 let size = formula.size();
                 ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
                     let width = ui.available_width().max(size.x);
-                    let (rect, response) = ui.allocate_exact_size(vec2(width, size.y + 10.0), Sense::click());
+                    let (rect, _) = ui.allocate_exact_size(vec2(width, size.y + 10.0), Sense::hover());
                     let at = pos2(rect.center().x - size.x / 2.0, rect.top() + 5.0 + formula.ascent());
                     formula.paint(ui.painter(), at, style.palette.text);
-                    copy_menu(&response, latex);
                 });
             }
             (Content::Table { align, .. }, View::Table { cells, widths }) => {
@@ -225,13 +247,22 @@ fn formula_of<'a>(
     formula.as_ref()
 }
 
-fn copy_menu(response: &Response, latex: &str) {
-    response.context_menu(|ui| {
-        if ui.button("Copy as LaTeX").clicked() {
-            ui.ctx().copy_text(latex.to_owned());
-            ui.close();
-        }
-    });
+fn secondary_clicked(ui: &Ui, rect: Rect) -> bool {
+    ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect)
+}
+
+/// Links and formulas inside a text tell that they were clicked by leaving a note.
+fn note_part(ui: &Ui, part: impl FnOnce() -> Part) {
+    if ui.input(|i| i.pointer.secondary_clicked()) {
+        ui.data_mut(|data| data.insert_temp(Id::NULL, Some(part())));
+    }
+}
+
+fn link_part(ui: &Ui) -> Option<Part> {
+    if !ui.input(|i| i.pointer.secondary_clicked()) {
+        return None;
+    }
+    ui.data_mut(|data| data.remove_temp::<Option<Part>>(Id::NULL)).flatten()
 }
 
 // ---- text ----
@@ -324,7 +355,9 @@ fn show_pieces(ui: &mut Ui, pieces: &mut [Piece], style: &Style) {
                         rect.top() + formula.ascent()
                     };
                     formula.paint(ui.painter(), pos2(rect.left() + 1.0, at), style.palette.text);
-                    copy_menu(&response, latex);
+                    if response.contains_pointer() {
+                        note_part(ui, || Part::Formula(latex.clone()));
+                    }
                 }
             }
         }
@@ -344,6 +377,7 @@ fn show_text(ui: &mut Ui, job: &Arc<LayoutJob>, links: &[(std::ops::Range<usize>
     });
     if let Some(link) = link {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        note_part(ui, || Part::Link(link.clone()));
         if response.clicked() {
             ui.ctx().open_url(OpenUrl::new_tab(link));
         }

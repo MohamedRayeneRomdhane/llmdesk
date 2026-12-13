@@ -1,6 +1,6 @@
-//! The models of all providers: what is left of each plan, and managing local ones.
+//! The models of all providers, and managing local ones.
 
-use egui::{Align, Color32, Layout, ProgressBar, RichText, TextEdit, Ui, vec2};
+use egui::{Align, Layout, ProgressBar, RichText, TextEdit, Ui, vec2};
 use llmdesk_core::chat::Provider;
 use llmdesk_core::launch::Kind;
 use llmdesk_core::ollama::LocalModel;
@@ -9,7 +9,7 @@ use llmdesk_rich::{bold, icon};
 
 use crate::app::Action;
 use crate::icons;
-use crate::meters::{Meters, describe, used_now};
+use crate::menus::text_menu;
 use crate::models::{Fit, Job, JobKind, Models};
 use crate::theme::Theme;
 use crate::widgets::{
@@ -30,13 +30,13 @@ pub struct ModelsPage {
 }
 
 impl ModelsPage {
-    pub fn show(&mut self, ui: &mut Ui, models: &mut Models, meters: &Meters, theme: &Theme) -> Vec<Action> {
+    pub fn show(&mut self, ui: &mut Ui, models: &mut Models, theme: &Theme) -> Vec<Action> {
         let mut actions = Vec::new();
         models.wanted(ui.ctx());
         let about = "Every conversation can use any of these, and change between them at any time.";
         page(ui, "Models", about, theme, 860.0, |ui| {
-            plan(ui, Provider::Claude, models, meters, theme, &mut actions);
-            plan(ui, Provider::Antigravity, models, meters, theme, &mut actions);
+            plan(ui, Provider::Claude, models, theme);
+            plan(ui, Provider::Antigravity, models, theme);
             self.local(ui, models, theme, &mut actions);
         });
         actions
@@ -93,6 +93,7 @@ impl ModelsPage {
         ui.horizontal(|ui| {
             let edit = TextEdit::singleline(&mut self.wanted).hint_text("Name of a model, such as qwen3:8b");
             let edit = ui.add(edit.desired_width(300.0).margin(vec2(10.0, 7.0)));
+            text_menu(&edit, &self.wanted, theme, |_| {});
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let name = self.wanted.trim().to_owned();
             let button = ui.add_enabled_ui(!name.is_empty(), |ui| primary_button(ui, "Download", theme).clicked());
@@ -112,7 +113,7 @@ fn heading(ui: &mut Ui, kind: Kind, text: &str, theme: &Theme) {
     });
 }
 
-fn plan(ui: &mut Ui, provider: Provider, models: &Models, meters: &Meters, theme: &Theme, actions: &mut Vec<Action>) {
+fn plan(ui: &mut Ui, provider: Provider, models: &Models, theme: &Theme) {
     let kind = provider.kind();
     let (title, list, problem) = match provider {
         Provider::Antigravity => ("Gemini, through Antigravity", &models.gemini, models.gemini_problem.as_deref()),
@@ -120,39 +121,15 @@ fn plan(ui: &mut Ui, provider: Provider, models: &Models, meters: &Meters, theme
     };
     card(theme).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            heading(ui, kind, title, theme);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, icons::REFRESH, "Check the limits again", theme).clicked() {
-                    actions.push(Action::RefreshUsage);
-                }
-                ui.label(dim(meters.state(kind).replace(" Click to check again.", ""), theme));
-            });
-        });
+        heading(ui, kind, title, theme);
         let names: Vec<&str> = list.iter().map(|model| model.name.as_str()).collect();
         match problem {
             Some(problem) => ui.label(dim(problem, theme)),
             None if names.is_empty() => ui.label(dim("Asking for the list…", theme)),
             None => ui.label(names.join(", ")),
         };
-        for limit in meters.limits(kind) {
-            let share = used_now(limit) / 100.0;
-            let color = if share >= 0.9 { theme.danger } else { theme.kind(kind) };
-            ui.add_space(2.0);
-            ui.label(dim(describe(limit), theme));
-            bar(ui, share, color, theme);
-        }
     });
     ui.add_space(6.0);
-}
-
-fn bar(ui: &mut Ui, share: f32, color: Color32, theme: &Theme) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, theme.highlight(1.2));
-    if share > 0.0 {
-        let filled = rect.with_max_x(rect.left() + (rect.width() * share.min(1.0)).max(6.0));
-        ui.painter().rect_filled(filled, 3.0, color);
-    }
 }
 
 fn progress(ui: &mut Ui, id: u64, job: &Job, theme: &Theme) {
@@ -194,7 +171,24 @@ fn local_model(
 ) {
     let mut start = |kind: JobKind| *job = Some((kind, model.name.clone()));
     let busy = models.busy(&model.name);
-    card(theme).show(ui, |ui| {
+    let menu = |ui: &mut Ui| {
+        menu_width(ui);
+        if model.chat && menu_item(ui, icons::CHAT, "Chat", theme) {
+            return Some(Chosen::Chat);
+        }
+        if busy.is_none() && model.loaded.is_some() && menu_item(ui, icons::CLOSE, "Unload", theme) {
+            return Some(Chosen::Job(JobKind::Unload));
+        }
+        if model.chat && busy.is_none() && menu_item(ui, icons::SPEED, "Measure its speed", theme) {
+            return Some(Chosen::Job(JobKind::Measure));
+        }
+        if menu_item(ui, icons::COPY, "Copy name", theme) {
+            ui.ctx().copy_text(model.name.clone());
+        }
+        menu_danger(ui, icons::DELETE, "Delete…", theme).then_some(Chosen::Delete)
+    };
+    let mut chosen = None;
+    let shown = card(theme).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
@@ -212,15 +206,7 @@ fn local_model(
             ui.label(RichText::new(text).size(13.0).color(color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let more = icon_button(ui, icons::MORE, "More", theme);
-                egui::Popup::menu(&more).show(|ui| {
-                    menu_width(ui);
-                    if model.chat && menu_item(ui, icons::SPEED, "Measure its speed", theme) {
-                        start(JobKind::Measure);
-                    }
-                    if menu_danger(ui, icons::DELETE, "Delete…", theme) {
-                        actions.push(Action::DeleteModel(model.name.clone()));
-                    }
-                });
+                chosen = egui::Popup::menu(&more).show(menu).and_then(|shown| shown.inner);
                 if let Some(job) = busy {
                     let text = match job.kind {
                         JobKind::Load => "Loading…",
@@ -272,5 +258,18 @@ fn local_model(
             });
         }
     });
+    shown.response.container_context_menu(|ui| chosen = menu(ui).or(chosen.take()));
+    match chosen {
+        Some(Chosen::Chat) => actions.push(Action::ChatWith(model.name.clone())),
+        Some(Chosen::Delete) => actions.push(Action::DeleteModel(model.name.clone())),
+        Some(Chosen::Job(kind)) => start(kind),
+        None => {}
+    }
     ui.add_space(2.0);
+}
+
+enum Chosen {
+    Chat,
+    Delete,
+    Job(JobKind),
 }

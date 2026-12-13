@@ -25,6 +25,7 @@ use crate::chats::{Chats, Moved};
 use crate::command::Palette;
 use crate::layout::{self, Direction, PaneId};
 use crate::library::Library;
+use crate::menus::{Places, Selection};
 use crate::meters::Meters;
 use crate::models::{FileIndex, JobKind, Models};
 use crate::models_page::ModelsPage;
@@ -36,6 +37,7 @@ use crate::status::Statuses;
 use crate::theme::{self, Motion, Theme};
 use crate::tools_page::ToolsPage;
 use crate::tree::Tree;
+use crate::usage_box::UsageBox;
 use crate::window;
 
 /// Where a new pane goes.
@@ -90,6 +92,8 @@ pub enum Action {
     /// A conversation, or an earlier session of any provider.
     OpenSession(String, Place),
     OpenTerminal(Launch, Place),
+    /// The default shell in the current folder.
+    NewTerminal,
     /// Ask for a folder, then open this shell there.
     ChooseFolder(Kind),
     /// The Windows folder dialog.
@@ -100,6 +104,11 @@ pub enum Action {
     NextTab,
     PreviousTab,
     CloseTab(usize),
+    CloseTabs(Vec<usize>),
+    /// To another position.
+    MoveTab(usize, usize),
+    /// To another workspace, or a new one.
+    SendTab(usize, Option<usize>),
     ClosePane(PaneId),
     CloseFocusedPane,
     RestartPane(PaneId),
@@ -235,6 +244,7 @@ pub struct App {
     /// Picked by hand for the activity panel. Otherwise it follows the focused pane.
     selected: Option<AgentId>,
     meters: Meters,
+    usage_box: UsageBox,
     notifier: Notifier,
     opened: SystemTime,
     page: Option<Page>,
@@ -274,6 +284,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, store: Store, settings: Settings, workspace: Workspace) -> Self {
         let ctx = &cc.egui_ctx;
         theme::install_fonts(ctx);
+        ctx.add_plugin(Selection::default());
         // Ctrl with plus and minus changes the text size instead of the whole interface.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let reduced = settings.reduced_motion.unwrap_or_else(window::system_prefers_reduced_motion);
@@ -297,6 +308,7 @@ impl App {
             lists: lists::Lists::default(),
             selected: None,
             meters: Meters::new(checks),
+            usage_box: UsageBox::default(),
             notifier: Notifier::default(),
             opened: SystemTime::now(),
             page: None,
@@ -457,6 +469,10 @@ impl App {
                 }
                 self.open(launch, place);
             }
+            Action::NewTerminal => {
+                let launch = Launch::new(self.settings.default_shell, self.current_folder());
+                self.open(launch, Place::Tab);
+            }
             Action::ChooseFolder(kind) => {
                 self.palette = Some(Palette::new("Choose a folder", self.folder_items(kind)));
             }
@@ -480,6 +496,18 @@ impl App {
                     layout::panes(&tab.layout).into_iter().for_each(|id| self.close_pane(id));
                 }
             }
+            Action::CloseTabs(indices) => self.panes_in(&indices).into_iter().for_each(|id| self.close_pane(id)),
+            Action::MoveTab(from, to) => {
+                let space = &mut self.spaces[self.space];
+                if from.max(to) < space.tabs.len() {
+                    let active = space.tabs.get(space.active).map(|tab| tab.key);
+                    let tab = space.tabs.remove(from);
+                    space.tabs.insert(to, tab);
+                    space.active = space.tabs.iter().position(|tab| Some(tab.key) == active).unwrap_or(0);
+                    self.save_workspace();
+                }
+            }
+            Action::SendTab(index, space) => self.send_tab(index, space),
             Action::ClosePane(id) => self.close_pane(id),
             Action::CloseFocusedPane => {
                 if let Some(id) = self.tab().map(|tab| tab.focus) {
@@ -641,10 +669,8 @@ impl App {
         let closing: Vec<PaneId> = match &action {
             Action::ClosePane(id) => vec![*id],
             Action::CloseFocusedPane => self.tab().map(|tab| tab.focus).into_iter().collect(),
-            Action::CloseTab(index) => {
-                let tab = self.spaces[self.space].tabs.get(*index);
-                tab.map(|tab| layout::panes(&tab.layout)).unwrap_or_default()
-            }
+            Action::CloseTab(index) => self.panes_in(&[*index]),
+            Action::CloseTabs(indices) => self.panes_in(indices),
             Action::CloseSpace(index) => {
                 let tabs = self.spaces.get(*index).into_iter().flat_map(|space| &space.tabs);
                 tabs.flat_map(|tab| layout::panes(&tab.layout)).collect()
@@ -814,7 +840,9 @@ impl App {
     /// The agent for the activity panel.
     fn shown_agent(&self) -> Option<&Agent> {
         let picked = self.selected.as_ref().and_then(|id| self.agents.get(id));
-        picked.or_else(|| self.statuses().agent(self.focused()?.id()?))
+        // A file beside the conversation has nobody to show.
+        let beside = || layout::panes(&self.tab()?.layout).into_iter().find_map(|id| self.panes.get(&id)?.id());
+        picked.or_else(|| self.statuses().agent(self.focused()?.id().or_else(beside)?))
     }
 
     fn select_tab(&mut self, index: usize) {
@@ -825,6 +853,36 @@ impl App {
             self.selected = None;
             self.save_workspace();
         }
+    }
+
+    fn panes_in(&self, tabs: &[usize]) -> Vec<PaneId> {
+        let tabs = tabs.iter().filter_map(|index| self.spaces[self.space].tabs.get(*index));
+        tabs.flat_map(|tab| layout::panes(&tab.layout)).collect()
+    }
+
+    fn send_tab(&mut self, index: usize, to: Option<usize>) {
+        if index >= self.spaces[self.space].tabs.len() || to.is_some_and(|to| to >= self.spaces.len()) {
+            return;
+        }
+        let to = to.unwrap_or_else(|| {
+            let name = format!("Workspace {}", self.spaces.len() + 1);
+            self.spaces.push(Space { name, tabs: Vec::new(), active: 0 });
+            self.spaces.len() - 1
+        });
+        let space = &mut self.spaces[self.space];
+        let tab = space.tabs.remove(index);
+        if space.active > index || space.active >= space.tabs.len() {
+            space.active = space.active.saturating_sub(1);
+        }
+        self.spaces[to].tabs.push(tab);
+        self.notify(format!("Moved to {}.", self.spaces[to].name));
+        self.fill_space();
+        self.save_workspace();
+    }
+
+    /// For menus about conversations.
+    fn places(&self) -> Places<'_> {
+        Places { sections: &self.lists.sections, archive: &self.lists.archive, metas: &self.chats.metas }
     }
 
     fn select_space(&mut self, index: usize) {

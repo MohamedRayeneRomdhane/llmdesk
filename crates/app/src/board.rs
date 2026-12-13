@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use egui::{Align2, FontId, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, FontId, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use llmdesk_core::launch::Kind;
 use llmdesk_core::time;
 use llmdesk_rich::bold;
@@ -10,9 +10,10 @@ use llmdesk_rich::bold;
 use crate::app::{Action, Place};
 use crate::icons;
 use crate::library::age;
+use crate::menus::Places;
 use crate::status::{Badge, kind_badge};
 use crate::theme::Theme;
-use crate::widgets::{dim, elided_font, line, symbol};
+use crate::widgets::{elided_font, line, page, symbol};
 
 pub struct Card {
     pub id: String,
@@ -28,85 +29,80 @@ pub struct Card {
     pub elsewhere: bool,
 }
 
-const COLUMNS: [(&str, &str, &str, &[Badge]); 4] = [
-    ("Needs you", icons::WARNING, "Nobody is waiting for you.", &[Badge::Waiting]),
-    ("Working", icons::PLAY, "Nobody is working right now.", &[Badge::Working]),
-    ("Finished", icons::DONE, "Results you have not seen yet appear here.", &[Badge::Ready]),
-    ("Recent", icons::HISTORY, "Nothing here yet.", &[Badge::Open, Badge::None]),
+const GROUPS: [(&str, &str, &[Badge]); 4] = [
+    ("Needs you", icons::WARNING, &[Badge::Waiting]),
+    ("Working", icons::PLAY, &[Badge::Working]),
+    ("Finished", icons::DONE, &[Badge::Ready]),
+    ("Recent", icons::HISTORY, &[Badge::Open, Badge::None]),
 ];
-const CARD: f32 = 92.0;
-const GAP: f32 = 14.0;
+const WIDEST: f32 = 340.0;
+const GAP: f32 = 12.0;
 
-pub fn show(ui: &mut Ui, cards: &[Card], theme: &Theme) -> Vec<Action> {
+/// Only groups that have something in them, so that a quiet day looks quiet.
+pub fn show(ui: &mut Ui, cards: &[Card], places: Places<'_>, theme: &Theme) -> Vec<Action> {
     let mut actions = Vec::new();
-    let area = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(area, 8.0, theme.surface);
-    let inner = area.shrink2(vec2(22.0, 0.0));
-    let title = pos2(inner.left(), area.top() + 36.0);
-    ui.painter().text(title, Align2::LEFT_CENTER, "Overview", bold(24.0), theme.text);
-    let new = Rect::from_min_size(pos2(inner.right() - 150.0, title.y - 16.0), vec2(150.0, 32.0));
-    let mut top = ui.new_child(UiBuilder::new().id_salt("new").max_rect(new));
-    if crate::widgets::primary_button(&mut top, "New conversation", theme).clicked() {
-        actions.push(Action::NewChat(None));
-    }
-
-    let body = inner.with_min_y(area.top() + 66.0);
-    if body.width() >= 820.0 {
-        let width = (body.width() - 3.0 * GAP) / 4.0;
-        for (index, column) in COLUMNS.iter().enumerate() {
-            let left = body.left() + index as f32 * (width + GAP);
-            let rect = Rect::from_min_size(pos2(left, body.top()), vec2(width, body.height() - 8.0));
-            let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(rect));
-            let list = ScrollArea::vertical().id_salt(("column", index)).auto_shrink([false, false]);
-            list.show(&mut ui, |ui| section(ui, column, cards, theme, &mut actions));
-        }
-    } else {
-        let mut ui = ui.new_child(UiBuilder::new().id_salt("stacked").max_rect(body));
-        ScrollArea::vertical().auto_shrink([false, false]).show(&mut ui, |ui| {
-            for column in &COLUMNS {
-                section(ui, column, cards, theme, &mut actions);
-                ui.add_space(10.0);
+    let busy = cards.iter().filter(|card| !matches!(card.badge, Badge::Open | Badge::None)).count();
+    let about = match (cards.is_empty(), busy) {
+        (true, _) => "Your conversations will appear here.",
+        (_, 0) => "Nobody is working or waiting for you.",
+        _ => "",
+    };
+    page(ui, "Overview", about, theme, 1120.0, |ui| {
+        for (name, icon, badges) in GROUPS {
+            let cards: Vec<&Card> = cards.iter().filter(|card| badges.contains(&card.badge)).collect();
+            if !cards.is_empty() {
+                let color = if badges.contains(&Badge::Waiting) { theme.accent } else { theme.dim };
+                group(ui, (name, icon, color), &cards, places, theme, &mut actions);
+                ui.add_space(18.0);
             }
-        });
-    }
+        }
+    });
     actions
 }
 
-fn section(
+fn group(
     ui: &mut Ui,
-    (name, icon, empty, badges): &(&str, &str, &str, &[Badge]),
-    cards: &[Card],
+    (name, icon, color): (&str, &str, Color32),
+    cards: &[&Card],
+    places: Places<'_>,
     theme: &Theme,
     actions: &mut Vec<Action>,
 ) {
-    let cards: Vec<&Card> = cards.iter().filter(|card| badges.contains(&card.badge)).collect();
-    ui.spacing_mut().item_spacing.y = 8.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     let center = rect.center().y;
-    let urgent = badges.contains(&Badge::Waiting) && !cards.is_empty();
-    let color = if urgent { theme.accent } else { theme.dim };
     symbol(ui.painter(), pos2(rect.left() + 8.0, center), icon, 13.0, color);
     let name = ui.painter().text(pos2(rect.left() + 24.0, center), Align2::LEFT_CENTER, name, bold(14.0), theme.text);
-    if !cards.is_empty() {
-        let at = pos2(name.right() + 10.0, center);
-        ui.painter().text(at, Align2::LEFT_CENTER, cards.len(), FontId::proportional(13.0), theme.dim);
-    }
-    if cards.is_empty() {
-        ui.label(dim(*empty, theme));
-    }
-    for card in cards {
-        if show_card(ui, card, theme) {
-            actions.push(Action::OpenSession(card.id.clone(), Place::Tab));
-        }
+    let at = pos2(name.right() + 10.0, center);
+    ui.painter().text(at, Align2::LEFT_CENTER, cards.len(), FontId::proportional(13.0), theme.dim);
+
+    let room = ui.available_width();
+    let columns = ((room + GAP) / (WIDEST + GAP)).ceil().max(1.0);
+    let width = (room - (columns - 1.0) * GAP) / columns;
+    for row in cards.chunks(columns as usize) {
+        // Idle conversations need no line for what they are doing.
+        let height = if row.iter().any(|card| !words(card).is_empty()) { 88.0 } else { 62.0 };
+        ui.horizontal(|ui| {
+            for card in row {
+                show_card(ui, card, vec2(width, height), places, theme, actions);
+            }
+        });
     }
 }
 
-fn show_card(ui: &mut Ui, card: &Card, theme: &Theme) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, CARD), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return false;
+fn words(card: &Card) -> &str {
+    match card.badge {
+        Badge::Open | Badge::None if card.elsewhere => "Open in another window",
+        _ => &card.activity,
     }
-    let lit = response.hovered() || response.has_focus();
+}
+
+fn show_card(ui: &mut Ui, card: &Card, size: Vec2, places: Places<'_>, theme: &Theme, actions: &mut Vec<Action>) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let lit = response.hovered() || response.has_focus() || response.context_menu_opened();
     let border = match card.badge {
         Badge::Waiting => theme.accent,
         _ if lit => theme.dim.gamma_multiply(0.5),
@@ -122,11 +118,7 @@ fn show_card(ui: &mut Ui, card: &Card, theme: &Theme) -> bool {
     painter.galley(pos2(left + 26.0, first - title.size().y / 2.0), title, theme.text);
 
     let color = if card.badge == Badge::Waiting { theme.accent } else { theme.dim };
-    let words = match card.badge {
-        Badge::Open | Badge::None if card.elsewhere => "Open in another window",
-        _ => &card.activity,
-    };
-    line(&painter, pos2(left, first + 25.0), words, 13.0, color, right - left);
+    line(&painter, pos2(left, first + 24.0), words(card), 13.0, color, right - left);
 
     let bottom = rect.bottom() - 17.0;
     let when = match card.badge {
@@ -144,5 +136,10 @@ fn show_card(ui: &mut Ui, card: &Card, theme: &Theme) -> bool {
     symbol(&painter, pos2(left + 6.0, bottom), icons::FOLDER, 11.0, theme.dim);
     line(&painter, pos2(left + 18.0, bottom), &card.project, 12.0, theme.dim, end - left - 18.0);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.title));
-    response.clicked()
+    response.context_menu(|ui| {
+        places.menu(ui, &card.id, false, theme, actions);
+    });
+    if response.clicked() {
+        actions.push(Action::OpenSession(card.id.clone(), Place::Tab));
+    }
 }

@@ -14,9 +14,11 @@ use llmdesk_rich::{bold, icon};
 use crate::app::Action;
 use crate::chat::choose;
 use crate::icons;
+use crate::menus::text_menu;
 use crate::theme::Theme;
 use crate::widgets::{
-    card, chip, dim, icon_button, kind_icon, line, menu_item, menu_width, page, primary_button, symbol,
+    card, chip, dim, icon_button, kind_icon, line, menu_danger, menu_item, menu_width, page, primary_button, submenu,
+    symbol,
 };
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -218,7 +220,8 @@ impl ToolsPage {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let edit = TextEdit::singleline(&mut self.query).hint_text("Filter").desired_width(260.0);
-            ui.add(edit.margin(vec2(10.0, 7.0)));
+            let edit = ui.add(edit.margin(vec2(10.0, 7.0)));
+            text_menu(&edit, &self.query, theme, |_| {});
             if primary_button(ui, button, theme).clicked() {
                 let (name, about) = (String::new(), String::new());
                 self.form = Some(Form { what, name, about, personal: false, provider: Provider::Claude });
@@ -459,7 +462,28 @@ fn definition(
     actions: &mut Vec<Action>,
 ) -> Option<Result<PathBuf, String>> {
     let mut copied = None;
-    card(theme).show(ui, |ui| {
+    let open = |actions: &mut Vec<Action>| {
+        let file = one.file.clone();
+        actions.push(if one.is_editable() { Action::EditFile(file) } else { Action::OpenFile(file, true) });
+    };
+    let (which, hint) = if one.is_editable() { (icons::EDIT, "Edit") } else { (icons::EYE, "Read") };
+    let mut copies = |ui: &mut Ui| {
+        menu_width(ui);
+        let here = format!("{}: ", paths::short_name(project));
+        for (scope, place) in [(Scope::Project, here.as_str()), (Scope::Personal, "All projects: ")] {
+            for provider in [Provider::Claude, Provider::Antigravity] {
+                let same = one.scope == scope && one.provider == provider;
+                if same || skills::folder(one.what, provider, &scope, project).is_none() {
+                    continue;
+                }
+                let label = format!("{place}{}", provider.kind().label());
+                if menu_item(ui, kind_icon(provider.kind()), &label, theme) {
+                    copied = Some(skills::copy(one, provider, &scope, project));
+                }
+            }
+        }
+    };
+    let shown = card(theme).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let kind = one.provider.kind();
@@ -467,35 +491,28 @@ fn definition(
             ui.label(RichText::new(&one.name).font(bold(14.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if one.is_editable() && icon_button(ui, icons::DELETE, "Delete…", theme).clicked() {
-                    actions.push(Action::DeleteDefinition(one.clone()));
-                }
                 let more = icon_button(ui, icons::COPY, "Copy to…", theme);
-                Popup::menu(&more).show(|ui| {
-                    menu_width(ui);
-                    let here = format!("{}: ", paths::short_name(project));
-                    for (scope, place) in [(Scope::Project, here.as_str()), (Scope::Personal, "All projects: ")] {
-                        for provider in [Provider::Claude, Provider::Antigravity] {
-                            let same = one.scope == scope && one.provider == provider;
-                            if same || skills::folder(one.what, provider, &scope, project).is_none() {
-                                continue;
-                            }
-                            let label = format!("{place}{}", provider.kind().label());
-                            if menu_item(ui, kind_icon(provider.kind()), &label, theme) {
-                                copied = Some(skills::copy(one, provider, &scope, project));
-                            }
-                        }
-                    }
-                });
-                let (which, hint) = if one.is_editable() { (icons::EDIT, "Edit") } else { (icons::EYE, "Read") };
+                Popup::menu(&more).show(&mut copies);
                 if icon_button(ui, which, hint, theme).clicked() {
-                    let file = one.file.clone();
-                    actions.push(if one.is_editable() { Action::EditFile(file) } else { Action::OpenFile(file, true) });
+                    open(actions);
                 }
             });
         });
         if !one.about.is_empty() {
             ui.add(Label::new(dim(short(&one.about), theme)).wrap()).on_hover_text(&one.about);
+        }
+    });
+    shown.response.container_context_menu(|ui| {
+        menu_width(ui);
+        if menu_item(ui, which, hint, theme) {
+            open(actions);
+        }
+        submenu(ui, icons::COPY, "Copy to", theme, &mut copies);
+        if menu_item(ui, icons::FOLDER_OPEN, "Show in Explorer", theme) {
+            actions.push(Action::Reveal(one.file.clone()));
+        }
+        if one.is_editable() && menu_danger(ui, icons::DELETE, "Delete…", theme) {
+            actions.push(Action::DeleteDefinition(one.clone()));
         }
     });
     copied
@@ -529,7 +546,7 @@ fn server(ui: &mut Ui, one: &Server, theme: &Theme) -> bool {
         State::Failed => theme.danger,
         State::Off => theme.dim,
     };
-    card(theme).show(ui, |ui| {
+    let shown = card(theme).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 18.0), egui::Sense::hover());
@@ -547,6 +564,15 @@ fn server(ui: &mut Ui, one: &Server, theme: &Theme) -> bool {
         if !one.target.is_empty() {
             ui.add(Label::new(dim(&one.target, theme)).truncate());
         }
+    });
+    shown.response.container_context_menu(|ui| {
+        menu_width(ui);
+        for (label, text) in [("Copy name", &one.name), ("Copy command or address", &one.target)] {
+            if !text.is_empty() && menu_item(ui, icons::COPY, label, theme) {
+                ui.ctx().copy_text(text.clone());
+            }
+        }
+        remove |= one.removable && menu_danger(ui, icons::DELETE, "Remove…", theme);
     });
     remove
 }

@@ -11,12 +11,13 @@ use llmdesk_core::paths;
 
 use crate::app::{Action, Naming};
 use crate::chat::find_files;
-use crate::icons;
+use crate::menus::text_menu;
 use crate::models::FileIndex;
 use crate::theme::Theme;
 use crate::widgets::{dim, drag_label, icon_button, line, menu_danger, menu_item, menu_width, symbol};
+use crate::{file_icons, icons};
 
-const ROW: f32 = 26.0;
+const ROW: f32 = 27.0;
 /// Agents change files all the time. This often is enough to notice.
 const REFRESH: Duration = Duration::from_secs(4);
 
@@ -128,6 +129,7 @@ impl Tree {
             let hint = format!("Find in {}", paths::short_name(&self.root));
             let edit = TextEdit::singleline(&mut self.query).hint_text(hint).margin(vec2(10.0, 7.0));
             let edit = ui.add(edit.desired_width(width - 20.0));
+            text_menu(&edit, &self.query, theme, |_| {});
             if edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
                 self.query.clear();
             }
@@ -210,12 +212,12 @@ impl Tree {
             let arrow = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
             symbol(painter, pos2(left, center), arrow, 8.0, theme.dim);
         }
-        let icon = match (row.folder, open) {
-            (true, true) => icons::FOLDER_OPEN,
-            (true, false) => icons::FOLDER,
-            _ => icons::DOCUMENT,
-        };
-        symbol(painter, pos2(left + 16.0, center), icon, 13.0, theme.dim);
+        let at = pos2(left + 17.0, center);
+        if row.folder {
+            file_icons::folder(painter, at, row.name, open, 18.0);
+        } else {
+            file_icons::file(painter, at, row.name, 16.0);
+        }
         let mark = self.changed.get(&row.path);
         let color = match mark {
             Some('A') => theme.good,
@@ -223,8 +225,8 @@ impl Tree {
             Some(_) => theme.accent,
             None => theme.text,
         };
-        let room = rect.right() - left - 50.0;
-        let end = line(painter, pos2(left + 29.0, center), row.name, 13.0, color, room);
+        let room = rect.right() - left - 53.0;
+        let end = line(painter, pos2(left + 32.0, center), row.name, 13.0, color, room);
         if !row.place.is_empty() && rect.right() - end > 50.0 {
             let width = rect.right() - end - 20.0;
             line(painter, pos2(end + 8.0, center), row.place, 11.5, theme.dim, width);
