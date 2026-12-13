@@ -20,6 +20,7 @@ mod office_page;
 mod pane;
 mod rail;
 mod settings_page;
+mod setup;
 mod sidebar;
 mod status;
 mod tabs;

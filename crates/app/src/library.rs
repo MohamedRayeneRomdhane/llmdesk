@@ -7,15 +7,17 @@ use std::time::SystemTime;
 use egui::Context;
 use llmdesk_core::history::{History, SessionInfo};
 use llmdesk_core::launch::Kind;
-use llmdesk_core::paths::same_folder;
+use llmdesk_core::paths::{self, same_folder};
 
-type Loaded = (History, Vec<SessionInfo>, Vec<Kind>);
+type Loaded = (History, Vec<SessionInfo>, Vec<Kind>, Vec<Kind>);
 
 pub struct Library {
     /// Newest first.
     pub sessions: Vec<SessionInfo>,
     /// Installed shells.
     pub kinds: Vec<Kind>,
+    /// Installed assistants.
+    pub assistants: Vec<Kind>,
     pub loaded: bool,
     index: Option<History>,
     pending: Option<mpsc::Receiver<Loaded>>,
@@ -26,6 +28,7 @@ impl Library {
         Self {
             sessions: Vec::new(),
             kinds: Kind::SHELLS.to_vec(),
+            assistants: Vec::new(),
             loaded: false,
             index: Some(History::default()),
             pending: None,
@@ -40,7 +43,13 @@ impl Library {
         std::thread::spawn(move || {
             let sessions = index.refresh();
             let kinds = Kind::SHELLS.into_iter().filter(|kind| kind.program().is_some()).collect();
-            let _ = tx.send((index, sessions, kinds));
+            let found = |kind: &Kind| match kind {
+                // Its server can run on another computer, so the program alone does not decide.
+                Kind::Ollama => paths::find_program("ollama").is_some() || std::env::var_os("OLLAMA_HOST").is_some(),
+                kind => kind.program().is_some(),
+            };
+            let assistants = [Kind::Claude, Kind::Antigravity, Kind::Ollama].into_iter().filter(found).collect();
+            let _ = tx.send((index, sessions, kinds, assistants));
             ctx.request_repaint();
         });
         self.pending = Some(pending);
@@ -50,8 +59,9 @@ impl Library {
     pub fn poll(&mut self) -> bool {
         let Some(pending) = &self.pending else { return false };
         match pending.try_recv() {
-            Ok((index, sessions, kinds)) => {
+            Ok((index, sessions, kinds, assistants)) => {
                 (self.index, self.sessions, self.kinds) = (Some(index), sessions, kinds);
+                self.assistants = assistants;
                 self.loaded = true;
                 self.pending = None;
                 return true;

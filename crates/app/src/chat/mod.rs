@@ -22,6 +22,7 @@ use crate::app::{Action, Naming, Place};
 use crate::icons;
 use crate::library::age;
 use crate::models::{FileIndex, Models};
+use crate::setup;
 use crate::theme::{Motion, Theme};
 use crate::widgets::{dim, elided, icon_button, kind_icon, line, menu_item, menu_width, ring, symbol, tokens};
 
@@ -47,6 +48,8 @@ pub struct Env<'a> {
     pub folders: &'a [PathBuf],
     /// Recent work, offered under an empty conversation.
     pub recent: &'a [Recent],
+    /// Installed assistants, once that is known.
+    pub assistants: Option<&'a [Kind]>,
 }
 
 pub struct Recent {
@@ -123,6 +126,11 @@ impl ChatView {
         ui.vertical_centered(|ui| ui.label(RichText::new("What are we working on?").font(bold(25.0))));
         ui.add_space(18.0);
         let mut actions = self.composer.show(&mut ui, chat, env);
+        let wanted = chat.meta.choice.provider.kind();
+        if let Some(assistants) = env.assistants.filter(|found| env.recent.is_empty() || !found.contains(&wanted)) {
+            ui.add_space(22.0);
+            actions.extend(setup::show(&mut ui, assistants, &chat.meta.cwd, env.theme));
+        }
         if !env.recent.is_empty() && ui.available_height() > 150.0 {
             ui.add_space(22.0);
             ui.label(dim("Continue", env.theme));

@@ -1,18 +1,36 @@
 # LLMDesk
 
-A light native app to talk to and manage AI agents: Claude (through Claude Code), Gemini (through
-Antigravity) and local models (through Ollama) in one conversation layout. Projects, workspaces and an overview show
-who works, who needs you and what is done. In the office, the same agents are small people whose work you can watch. Files open beside the conversation, and one page manages skills, MCP
-servers and agent definitions. Windows first, written in Rust. Early development.
+A light native Windows app to talk to and manage AI agents in one place: Claude (through Claude Code), Gemini (through
+the Antigravity CLI) and local models (through Ollama).
 
-## Run
+![A conversation that three models took part in](docs/images/conversation.png)
 
-```powershell
-cargo build --release
-.\target\release\llmdesk.exe
-```
+- **One layout for everything.** Switch between Claude, Gemini and a local model in the middle of a conversation.
+  Markdown, code colours, formulas, pictures and file attachments work with all of them.
+- **Organised.** Projects, workspaces, tabs and splits. The overview shows who works, who needs you and what is done.
+- **Everything beside the conversation.** Files with an editor, terminals, usage limits, and one page for skills, MCP
+  servers and agent definitions.
+- **An office.** The same agents as small people whose real work you can watch.
+- **Light.** Opens in about a quarter of a second, uses about 115 MB and next to no processor time while idle.
+  There is no browser inside.
 
-Everything LLMDesk creates stays in this folder. Settings and open tabs are in `.local\data`.
+![The office](docs/images/office.png)
+
+*Both pictures show sample data.*
+
+## Install
+
+You need 64-bit Windows (made and tested on Windows 11, not tried on 10) and at least one of these, installed from its maker:
+[Claude Code](https://code.claude.com/docs/en/quickstart),
+[Antigravity CLI](https://antigravity.google/docs/cli), [Ollama](https://ollama.com/download).
+LLMDesk shows what it finds, and opens the programs for you to sign in. It never sees your sign-in.
+
+Unpack the zip anywhere and start `llmdesk.exe`. Settings and conversations are kept in the folder `data` beside it, so
+deleting the folder removes everything. Or run `install.cmd` for an entry in the Start menu, and `uninstall.cmd` to
+remove it again. Neither needs an administrator or touches the registry.
+
+The program is not signed yet, so Windows may warn at the first start: *More info*, then *Run anyway*. Compare the
+checksum beside the zip first.
 
 ## Keys
 
@@ -50,6 +68,16 @@ on the web. A raised hand means that they need you. Those with nothing to do hav
 
 Turn off animations in the settings if you prefer everyone to stay in place.
 
+## Build it
+
+```powershell
+cargo build --release
+.\target\release\llmdesk.exe
+```
+
+In a checkout, everything LLMDesk creates stays in this folder, with settings and open tabs in `.local\data`.
+`scripts\package.ps1` builds the zip, and needs Python for the list of licences.
+
 ## What it reads
 
 These files are only read, and login files are never opened. Conversations run through the programs'
@@ -59,7 +87,6 @@ own command lines, which use their own sign-in and keep their own records.
   it runs `claude -p /usage`, which costs nothing and calls no model.
 - Antigravity: the conversation list and transcripts, and `agy usage`. Only after you finished its
   first-run setup.
-
 - Ollama: its local address, 127.0.0.1:11434 or `OLLAMA_HOST`.
 
 It changes these only when you ask it to: skills and agent definitions in `.claude` and `.agents` of a project or your
@@ -77,4 +104,12 @@ cargo run --release -p llmdesk-core --example live      # what it sees; compare 
 ```
 
 Script steps are listed in `crates/app/src/dev/script.rs`. Set `LLMDESK_DATA` to another folder first,
-so a test does not touch your own tabs. Licence: MIT OR Apache-2.0.
+so a test does not touch your own tabs.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer. The libraries inside have their own licences, listed
+in `THIRD-PARTY-LICENSES.txt` in the zip.
+
+LLMDesk is an independent project. It is not made, endorsed or supported by Anthropic, Google or Ollama. It starts their
+unmodified programs with your own accounts, and their terms apply to what you do with them.

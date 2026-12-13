@@ -266,6 +266,7 @@ impl App {
                     covered,
                     folders: &self.lists.folders,
                     recent: &self.lists.recent,
+                    assistants: self.library.loaded.then_some(&self.library.assistants),
                 };
                 let actions = pane.view.show(ui, conversation, &mut env);
                 pane.kind = conversation.meta.choice.provider.kind();

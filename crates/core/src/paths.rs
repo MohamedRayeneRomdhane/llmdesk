@@ -24,11 +24,13 @@ fn checkout_root(exe: &Path) -> Option<&Path> {
     exe.ancestors().find(|dir| dir.join(".llmdesk-root").is_file())
 }
 
-/// Finds a program in LLMDesk's own tool folder, then on PATH.
+/// Finds a program in LLMDesk's own tool folder, then on PATH, then where its installer puts it.
+/// The last one matters right after an installation: a running program does not see a new PATH.
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let own = std::env::current_exe().ok().and_then(|exe| Some(checkout_root(&exe)?.join(".local").join("bin")));
     let path = std::env::var_os("PATH").unwrap_or_default();
-    find_in(name, own.into_iter().chain(std::env::split_paths(&path)))
+    let usual = [r".local\bin", r"AppData\Local\agy\bin", r"AppData\Local\Programs\Ollama"].map(|dir| home().join(dir));
+    find_in(name, own.into_iter().chain(std::env::split_paths(&path)).chain(usual))
 }
 
 fn find_in(name: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
