@@ -1,22 +1,26 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Id, Key, KeyboardShortcut, Layout,
     Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UserAttentionType, ViewportCommand, pos2, vec2,
 };
+use llmdesk_core::agents::{Agent, AgentId, Agents, Change, Event, Status};
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::store::{Axis, Node, Settings, Store, Theme as ThemeChoice, Workspace};
+use llmdesk_core::watch::Watcher;
 use llmdesk_core::{claude, paths};
 
 use crate::command::{Item, Outcome, Palette};
 use crate::layout::{self, Direction, PaneId};
 use crate::library::Library;
+use crate::meters::Meters;
+use crate::notify::Notifier;
 use crate::pane::Pane;
 use crate::theme::{self, Motion, Theme};
-use crate::{sidebar, tabs, window};
+use crate::{activity, sidebar, tabs, window};
 
 /// Where a new pane goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +48,12 @@ pub enum Action {
     CloseFocusedPane,
     RestartPane(PaneId),
     Focus(Direction),
+    /// Go to the agent's pane, or show it in the activity panel.
+    ShowAgent(AgentId),
+    RefreshUsage,
     ToggleSidebar,
+    ToggleActivity,
+    ToggleNotifications,
     ToggleTheme,
     ToggleMotion,
     /// Change in points; `None` resets.
@@ -77,6 +86,13 @@ pub struct App {
     motion: Motion,
     theme: &'static Theme,
     library: Library,
+    watcher: Watcher,
+    agents: Agents,
+    /// Picked by hand for the activity panel. Otherwise it follows the focused pane.
+    selected: Option<AgentId>,
+    meters: Meters,
+    notifier: Notifier,
+    opened: SystemTime,
     tabs: Vec<Tab>,
     active: usize,
     panes: HashMap<PaneId, Pane>,
@@ -108,11 +124,19 @@ impl App {
         let theme = Theme::get(settings.theme);
         theme.apply(ctx);
 
+        let wake = ctx.clone();
+        let checks = paths::data_dir().join("usage");
         let mut app = Self {
             store,
             motion: Motion { reduced },
             theme,
             library: Library::new(),
+            watcher: Watcher::start(checks.clone(), move || wake.request_repaint()),
+            agents: Agents::default(),
+            selected: None,
+            meters: Meters::new(checks),
+            notifier: Notifier::default(),
+            opened: SystemTime::now(),
             tabs: Vec::new(),
             active: 0,
             panes: HashMap::new(),
@@ -176,6 +200,13 @@ impl App {
     }
 
     #[cfg(feature = "dev-tools")]
+    pub fn test_notification(&mut self, ctx: &Context) {
+        if let Some(id) = self.agents.sessions().next().map(|agent| agent.info.id.clone()) {
+            self.notifier.show(ctx, "Test", "Needs you: nothing, this is a test", id);
+        }
+    }
+
+    #[cfg(feature = "dev-tools")]
     pub fn visible_text(&self) -> String {
         let visible = self.tab().map(|tab| layout::panes(&tab.layout)).unwrap_or_default();
         visible.iter().filter_map(|id| Some(self.panes[id].session()?.screen_text())).collect()
@@ -224,6 +255,10 @@ impl App {
             }
             // Needs the panes' positions, so the pane area handles it while drawing.
             Action::Focus(direction) => self.move_focus = Some(direction),
+            Action::ShowAgent(id) => self.show_agent(id),
+            Action::RefreshUsage => self.meters.refresh(ctx),
+            Action::ToggleActivity => self.change_settings(|s| s.activity_open = !s.activity_open),
+            Action::ToggleNotifications => self.change_settings(|s| s.notifications = !s.notifications),
             Action::ToggleSidebar => self.change_settings(|s| s.sidebar_open = !s.sidebar_open),
             Action::ToggleTheme => {
                 self.change_settings(|s| {
@@ -299,15 +334,14 @@ impl App {
 
     fn resume(&mut self, id: &str, place: Place) {
         // Already open here: go there instead of starting it twice.
-        let open = self.panes.iter().find(|(_, pane)| pane.launch.session.as_deref() == Some(id)).map(|(id, _)| *id);
-        if let Some(pane) = open
-            && let Some(index) = self.tabs.iter().position(|tab| layout::panes(&tab.layout).contains(&pane))
-        {
-            self.tabs[index].focus = pane;
-            return self.select_tab(index);
+        if let Some(pane) = self.pane_of(id) {
+            return self.go_to(pane);
         }
         let Some(session) = self.library.sessions.iter().find(|session| session.id == id) else { return };
-        if claude::is_open(id) {
+        if session.kind == Kind::Antigravity && self.agents.get(id).is_some_and(Agent::is_active) {
+            return self.notify("Antigravity is still working on this conversation in another window".into());
+        }
+        if session.kind == Kind::Claude && claude::is_open(id) {
             self.dialog = Some(Dialog {
                 title: "This session is open in another window".into(),
                 body: "Two windows writing to one conversation would mix it up. You can continue from here in a copy; \
@@ -315,14 +349,49 @@ impl App {
                     .into(),
                 confirm: "Continue in a copy",
                 danger: false,
-                action: Action::Open(Launch::fork(session), place),
+                action: Action::Open(Launch::fork(&session.id, &session.cwd), place),
             });
             return;
         }
         self.open(Launch::resume(session), place);
     }
 
+    /// The pane that runs this session.
+    fn pane_of(&self, session: &str) -> Option<PaneId> {
+        self.panes.iter().find(|(_, pane)| pane.launch.session.as_deref() == Some(session)).map(|(id, _)| *id)
+    }
+
+    fn go_to(&mut self, pane: PaneId) {
+        if let Some(index) = self.tabs.iter().position(|tab| layout::panes(&tab.layout).contains(&pane)) {
+            self.tabs[index].focus = pane;
+            self.selected = None;
+            self.select_tab(index);
+        }
+    }
+
+    fn show_agent(&mut self, id: AgentId) {
+        match self.pane_of(&id) {
+            Some(pane) => self.go_to(pane),
+            // A subagent, or a session in another window.
+            None => {
+                self.selected = Some(id);
+                if !self.settings.activity_open {
+                    self.change_settings(|s| s.activity_open = true);
+                }
+            }
+        }
+    }
+
+    /// The agent for the activity panel.
+    fn shown_agent(&self) -> Option<&Agent> {
+        let picked = self.selected.as_ref().and_then(|id| self.agents.get(id));
+        picked.or_else(|| self.agents.get(self.panes.get(&self.tab()?.focus)?.launch.session.as_deref()?))
+    }
+
     fn select_tab(&mut self, index: usize) {
+        if index != self.active {
+            self.selected = None;
+        }
         if index < self.tabs.len() && index != self.active {
             self.active = index;
             self.save_workspace();
@@ -379,6 +448,7 @@ impl App {
 
     fn save_workspace(&mut self) {
         self.panes.values_mut().for_each(Pane::follow_session);
+        self.watcher.set_open(self.panes.values().filter_map(|pane| pane.launch.session.clone()).collect());
         let launch = |id: &PaneId| self.panes[id].launch.clone();
         let workspace = Workspace {
             tabs: self.tabs.iter().map(|tab| tab.layout.map(&mut |id| launch(id))).collect(),
@@ -434,10 +504,15 @@ impl App {
         }
         let other = if self.theme.dark { "Use light theme" } else { "Use dark theme" };
         let motion = if self.motion.reduced { "Turn animations on" } else { "Turn animations off" };
-        let sidebar = if self.settings.sidebar_open { "Hide sessions" } else { "Show sessions" };
+        let sidebar = if self.settings.sidebar_open { "Hide sidebar" } else { "Show sidebar" };
+        let activity = if self.settings.activity_open { "Hide activity" } else { "Show activity" };
+        let notifications =
+            if self.settings.notifications { "Turn notifications off" } else { "Turn notifications on" };
         items.extend([
             Item::new(other, "", Action::ToggleTheme),
             Item::new(sidebar, "", Action::ToggleSidebar).hint("Ctrl+Shift+B"),
+            Item::new(activity, "", Action::ToggleActivity).hint("Ctrl+Shift+A"),
+            Item::new(notifications, "", Action::ToggleNotifications),
             Item::new(motion, "", Action::ToggleMotion),
             Item::new("Larger text", "", Action::FontSize(Some(1.0))).hint("Ctrl+Plus"),
             Item::new("Smaller text", "", Action::FontSize(Some(-1.0))).hint("Ctrl+Minus"),
@@ -447,7 +522,7 @@ impl App {
             let detail = paths::short_name(&session.cwd);
             let hint = crate::library::age(session.modified);
             let action = Action::Resume(session.id.clone(), Place::Tab);
-            items.push(Item::new(&session.title, detail, action).hint(hint).kind(Kind::Claude));
+            items.push(Item::new(&session.title, detail, action).hint(hint).kind(session.kind));
         }
         items
     }
@@ -479,6 +554,7 @@ impl App {
             (true, CTRL_SHIFT, Key::Tab, Action::PreviousTab),
             (true, Modifiers::CTRL, Key::Tab, Action::NextTab),
             (true, CTRL_SHIFT, Key::B, Action::ToggleSidebar),
+            (true, CTRL_SHIFT, Key::A, Action::ToggleActivity),
             (true, ALT_SHIFT, Key::Plus, Action::Split(Axis::Row)),
             (true, ALT_SHIFT, Key::Equals, Action::Split(Axis::Row)),
             (true, ALT_SHIFT, Key::Minus, Action::Split(Axis::Column)),
@@ -494,6 +570,55 @@ impl App {
         for (enabled, modifiers, key, action) in table {
             if enabled && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key))) {
                 self.request(ctx, action);
+            }
+        }
+    }
+
+    /// Applies what the watcher saw. Returns status changes that may deserve the user's attention.
+    fn follow_agents(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let mut arrived = false;
+        for event in self.watcher.events() {
+            if let Event::Seen(info) = &event
+                && info.parent.is_none()
+                && self.agents.get(&info.id).is_none()
+            {
+                arrived = true;
+                let taken = self.panes.values().any(|pane| pane.launch.session.as_ref() == Some(&info.id));
+                let _ = taken || self.panes.values_mut().any(|pane| pane.adopt(info));
+            }
+            changes.extend(self.agents.apply(event));
+        }
+        if arrived {
+            // Also covers Claude after /clear or /resume, which continue under another id.
+            self.save_workspace();
+        }
+        changes
+    }
+
+    /// Tells the user when an agent in one of the panes needs them or is done. Sessions in other
+    /// windows only show in the sidebar, because the user may well be looking at them.
+    fn announce(&mut self, ctx: &Context, change: &Change, focused: bool, visible: &[PaneId]) {
+        /// Short answers come while the user is still around.
+        const LONG: Duration = Duration::from_secs(10);
+        let Some((pane, agent)) = self.pane_of(&change.id).zip(self.agents.get(&change.id)) else { return };
+        let what = match &change.to {
+            Status::Waiting(_) => agent.activity(),
+            Status::Idle if change.from == Status::Working && change.after >= LONG => "Finished".to_owned(),
+            _ => return,
+        };
+        // What happened before LLMDesk started is not news.
+        if agent.since < self.opened || (focused && visible.contains(&pane)) {
+            return;
+        }
+        let title = agent.info.title.clone();
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.attention = true;
+        }
+        if !focused {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
+            if self.settings.notifications {
+                self.notifier.show(ctx, &title, &what, change.id.clone());
             }
         }
     }
@@ -514,10 +639,26 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.had_focus {
             self.library.refresh(ctx);
+            self.notifier.hide();
         }
         self.had_focus = focused;
 
         let visible = self.tab().map(|tab| layout::panes(&tab.layout)).unwrap_or_default();
+        for change in self.follow_agents() {
+            self.announce(ctx, &change, focused, &visible);
+        }
+        if let Some(id) = self.notifier.clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.show_agent(id);
+        }
+        self.meters.poll(ctx, focused || self.agents.any_active());
+        let panels = self.settings.sidebar_open || self.settings.activity_open;
+        if panels && self.agents.any_active() {
+            // Keeps the clocks in the panels running.
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+
         let mut finished = Vec::new();
         for (id, pane) in &mut self.panes {
             let seen = focused && visible.contains(id);
@@ -605,6 +746,7 @@ impl App {
                 let response = view.show(&mut content, session);
                 if response.is_pointer_button_down_on() && !covered {
                     tab.focus = id;
+                    self.selected = None;
                 }
                 if focused && !covered && !ended && !response.has_focus() {
                     response.request_focus();
@@ -636,7 +778,8 @@ impl App {
         let column = Rect::from_center_size(area.center(), vec2(area.width().min(420.0), height.min(area.height())));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column));
         ui.label(RichText::new("Start a session").size(20.0));
-        ui.label(RichText::new(format!("in {}", folder.display())).size(13.0).color(self.theme.dim));
+        let place = RichText::new(format!("in {}", folder.display())).size(13.0).color(self.theme.dim);
+        ui.add(egui::Label::new(place).truncate());
         ui.add_space(12.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         for kind in &self.library.kinds {
@@ -664,6 +807,16 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
+                let count = |wanted: fn(&Status) -> bool| self.agents.sessions().filter(|a| wanted(&a.status)).count();
+                let working = count(|status| *status == Status::Working);
+                let waiting = count(|status| matches!(status, Status::Waiting(_)));
+                if waiting > 0 {
+                    let verb = if waiting == 1 { "needs" } else { "need" };
+                    ui.label(text(format!("{waiting} {verb} you"), self.theme.accent));
+                }
+                if working > 0 {
+                    ui.label(text(format!("{working} working"), self.theme.dim));
+                }
                 let notice = self.notice.as_ref().filter(|notice| notice.until > Instant::now());
                 if let Some(notice) = notice {
                     ui.label(text(notice.text.clone(), self.theme.danger));
@@ -764,11 +917,35 @@ impl eframe::App for App {
                     let full = Rect::from_min_max(pos2(visible.right() - WIDTH, visible.top()), visible.max);
                     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
                     ui.set_clip_rect(visible);
-                    actions.extend(sidebar::show(&mut ui, &self.library, self.theme, self.motion));
+                    let content = sidebar::Content {
+                        library: &self.library,
+                        agents: &self.agents,
+                        meters: &self.meters,
+                        selected: self.shown_agent().map(|agent| agent.info.id.as_str()),
+                    };
+                    actions.extend(sidebar::show(&mut ui, &content, self.theme, self.motion));
                 },
             );
         }
-        let margin = egui::Margin { left: if open > 0.0 { 2 } else { 6 }, right: 6, top: 0, bottom: 0 };
+        let activity = self.motion.toggle(&ctx, Id::unique("activity-open"), self.settings.activity_open);
+        if activity > 0.0 {
+            const WIDTH: f32 = 300.0;
+            let width = (WIDTH * activity).round().max(1.0);
+            Panel::right("activity").frame(chrome).show_separator_line(false).resizable(false).exact_size(width).show(
+                ui,
+                |ui| {
+                    let visible = ui.max_rect();
+                    let full = Rect::from_min_size(visible.min, vec2(WIDTH, visible.height()));
+                    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                    ui.set_clip_rect(visible);
+                    let shown = self.shown_agent();
+                    let here = shown.is_some_and(|agent| self.pane_of(&agent.info.id).is_some());
+                    actions.extend(activity::show(&mut ui, &self.agents, shown, here, self.theme, self.motion));
+                },
+            );
+        }
+        let side = |open: f32| if open > 0.0 { 2 } else { 6 };
+        let margin = egui::Margin { left: side(open), right: side(activity), top: 0, bottom: 0 };
         CentralPanel::default().frame(chrome.inner_margin(margin)).show(ui, |ui| actions.extend(self.pane_area(ui)));
 
         self.overlays(&ctx);
@@ -797,7 +974,8 @@ impl App {
             let id = pane.launch.session.as_deref()?;
             Some(self.library.sessions.iter().find(|session| session.id == id)?.title.clone())
         };
-        pane.own_title().or_else(saved).unwrap_or_else(|| pane.default_title())
+        let live = || Some(self.agents.get(pane.launch.session.as_deref()?)?.info.title.clone());
+        pane.own_title().or_else(saved).or_else(live).unwrap_or_else(|| pane.default_title())
     }
 
     fn tab_info(&self, tab: &Tab) -> tabs::TabInfo {

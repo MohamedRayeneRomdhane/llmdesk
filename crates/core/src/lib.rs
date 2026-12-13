@@ -1,10 +1,19 @@
 //! Everything about sessions, settings and launching that does not need a user interface.
 
+pub mod agents;
+mod antigravity;
 pub mod claude;
+mod claude_live;
+mod follow;
+pub mod history;
 pub mod launch;
 pub mod paths;
 mod process;
+mod sqlite;
 pub mod store;
+pub mod time;
+pub mod usage;
+pub mod watch;
 
 #[cfg(test)]
 mod testing {

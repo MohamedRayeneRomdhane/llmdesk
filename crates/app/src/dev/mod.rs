@@ -1,11 +1,15 @@
 //! Development only: performance probe and scripted interface tests.
 //!
-//! - `--probe FILE [--tabs N]` measures start-up, idle cost, latency and throughput.
+//! - `--probe FILE [--tabs N] [--background]` measures start-up, idle cost, latency and throughput.
+//!   In the background it stays behind other windows, which makes the latency a little worse.
 //! - `--script FILE` plays input from a file. Real mouse and keyboard input is ignored, so a test
 //!   neither disturbs nor depends on what else happens on the desktop.
 
 mod probe;
 mod script;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use egui::{Context, RawInput};
 use llmdesk_core::launch::{Kind, Launch};
@@ -17,7 +21,12 @@ use crate::app::App;
 pub struct Dev {
     probe: Option<probe::Probe>,
     script: Option<script::Script>,
+    background: bool,
+    kept_painting: bool,
 }
+
+/// Cleared while measuring the cost of doing nothing.
+static PAINTING: AtomicBool = AtomicBool::new(true);
 
 impl Dev {
     pub fn from_args(mut workspace: Workspace) -> (Self, Workspace) {
@@ -29,6 +38,7 @@ impl Dev {
             match arg.as_str() {
                 "--tabs" => tabs = value().parse().expect("a number"),
                 "--probe" => dev.probe = Some(probe::Probe::new(value().into())),
+                "--background" => dev.background = true,
                 "--script" => dev.script = Some(script::Script::load(&value())),
                 other => panic!("unknown argument {other}"),
             }
@@ -40,8 +50,9 @@ impl Dev {
         (dev, workspace)
     }
 
-    pub fn is_scripted(&self) -> bool {
-        self.script.is_some()
+    /// Whether the window opens behind others.
+    pub fn in_background(&self) -> bool {
+        self.script.is_some() || self.background
     }
 
     pub fn inject(&mut self, ctx: &Context, input: &mut RawInput) {
@@ -51,7 +62,33 @@ impl Dev {
     }
 }
 
+/// Windows stops asking covered windows to paint, and scripts run while painting.
+#[cfg(windows)]
+fn keep_painting(window: &impl raw_window_handle::HasWindowHandle, every: Duration) {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) else { return };
+    let window = handle.hwnd.get();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            if !PAINTING.load(Ordering::Relaxed) {
+                continue;
+            }
+            // SAFETY: harmless for any window handle, even one that no longer exists.
+            unsafe { InvalidateRect(window as _, std::ptr::null(), 0) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn keep_painting(_window: &impl raw_window_handle::HasWindowHandle, _every: Duration) {}
+
 pub fn after_frame(app: &mut App, ctx: &Context, frame: &eframe::Frame) {
+    if app.dev.in_background() && !std::mem::replace(&mut app.dev.kept_painting, true) {
+        keep_painting(frame, Duration::from_millis(if app.dev.script.is_some() { 100 } else { 5 }));
+    }
     if let Some(mut probe) = app.dev.probe.take() {
         app.start_all_panes(ctx);
         let cpu = frame.info().cpu_usage;
@@ -62,6 +99,9 @@ pub fn after_frame(app: &mut App, ctx: &Context, frame: &eframe::Frame) {
     }
     if let Some(mut script) = app.dev.script.take() {
         script.after_frame(ctx, || app.visible_text());
+        if std::mem::take(&mut script.notify) {
+            app.test_notification(ctx);
+        }
         app.dev.script = Some(script);
     }
 }

@@ -2,9 +2,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use egui::Context;
+use llmdesk_core::agents::Info;
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::{claude, paths};
 use llmdesk_term::{Session, SpawnOptions, TerminalView};
+
+use crate::library::same_folder;
 
 enum State {
     /// Restored or new, not started yet. Panes start when first shown.
@@ -78,6 +81,20 @@ impl Pane {
         {
             self.launch.session = Some(id);
         }
+    }
+
+    /// Antigravity does not say which conversation a window shows. A new conversation in the same
+    /// folder, begun after this pane started, is taken to be this pane's.
+    pub fn adopt(&mut self, agent: &Info) -> bool {
+        let State::Running { since, .. } = &self.state else { return false };
+        let age = agent.started.elapsed().unwrap_or_default();
+        let fits = agent.kind == Kind::Antigravity && agent.parent.is_none() && age < since.elapsed();
+        let mine = self.launch.kind == agent.kind && self.launch.session.is_none();
+        let adopt = fits && mine && same_folder(&agent.cwd, &self.launch.cwd);
+        if adopt {
+            self.launch.session = Some(agent.id.clone());
+        }
+        adopt
     }
 
     pub fn restart(&mut self) {

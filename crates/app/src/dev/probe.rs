@@ -4,9 +4,12 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use llmdesk_term::{Session, ViewStats};
+
+use super::PAINTING;
 
 const SETTLE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(10);
@@ -75,6 +78,7 @@ impl Probe {
                     ctx.request_repaint();
                 } else if left.is_zero() {
                     self.report.append(&mut MARKS.lock().unwrap());
+                    PAINTING.store(false, Ordering::Relaxed);
                     self.step = Step::Idle { since: now, cpu: process::cpu_time(), frames: self.frames };
                     ctx.request_repaint_after(IDLE);
                 } else {
@@ -86,6 +90,7 @@ impl Probe {
                 if !left.is_zero() {
                     return ctx.request_repaint_after(left);
                 }
+                PAINTING.store(true, Ordering::Relaxed);
                 let wall = since.elapsed().as_secs_f64();
                 self.report.push(("idle_cpu_percent_of_machine", process::percent(process::cpu_time() - *cpu, wall)));
                 // The frame that ends the wait is the probe's own.

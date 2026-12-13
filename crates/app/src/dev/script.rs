@@ -6,13 +6,16 @@ use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Screen
 
 /// One step per line, `#` starts a comment:
 /// `wait MS`, `key Ctrl+Shift+T`, `type TEXT`, `move X Y`, `click X Y`, `rightclick X Y`,
-/// `drag X1 Y1 X2 Y2`, `wheel LINES`, `expect TEXT` (in a visible terminal), `shot FILE`, `close`.
+/// `drag X1 Y1 X2 Y2`, `wheel LINES`, `expect TEXT` (in a visible terminal), `shot FILE`,
+/// `blur`, `focus`, `notify` (about the first running session), `close`.
 pub struct Script {
     steps: VecDeque<String>,
     /// Input for the coming frames, one batch per frame.
     queue: VecDeque<Vec<Event>>,
     pointer: Pos2,
     modifiers: Modifiers,
+    focused: bool,
+    pub notify: bool,
     resume_at: Instant,
     expecting: Option<(String, Instant)>,
 }
@@ -26,13 +29,15 @@ impl Script {
             queue: VecDeque::new(),
             pointer: Pos2::ZERO,
             modifiers: Modifiers::NONE,
+            focused: true,
+            notify: false,
             resume_at: Instant::now() + Duration::from_millis(500),
             expecting: None,
         }
     }
 
     pub fn inject(&mut self, _ctx: &Context, input: &mut RawInput) {
-        input.focused = true;
+        input.focused = self.focused;
         input.events = vec![Event::ModifiersChanged(self.modifiers)];
         input.events.extend(self.queue.pop_front().unwrap_or_default());
     }
@@ -93,6 +98,9 @@ impl Script {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(save)));
                 self.resume_at = Instant::now() + Duration::from_millis(200);
             }
+            "notify" => self.notify = true,
+            "blur" => self.focused = false,
+            "focus" => self.focused = true,
             "close" => ctx.send_viewport_cmd(ViewportCommand::Close),
             other => panic!("unknown step {other:?}"),
         }

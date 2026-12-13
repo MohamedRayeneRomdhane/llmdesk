@@ -1,0 +1,222 @@
+//! Plan limits, read through the official command line tools. Login files are never opened.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
+
+use serde::Deserialize;
+
+use crate::launch::Kind;
+use crate::time::parse_utc;
+use crate::{antigravity, claude, paths};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub label: String,
+    /// 0 to 100.
+    pub used: f32,
+    pub resets: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Usage {
+    pub limits: Vec<Limit>,
+    pub at: SystemTime,
+}
+
+/// Providers that can report limits on this computer.
+pub fn available(kind: Kind) -> bool {
+    match kind {
+        Kind::Claude => kind.program().is_some(),
+        Kind::Antigravity => antigravity::is_set_up() && kind.program().is_some(),
+        _ => false,
+    }
+}
+
+/// The last known value, without starting anything.
+pub fn cached(kind: Kind) -> Option<Usage> {
+    match kind {
+        Kind::Claude => parse_claude(&std::fs::read(claude::state_file()).ok()?),
+        _ => None,
+    }
+}
+
+/// Asks the provider. Takes a few seconds, so call it from a background thread.
+pub fn refresh(kind: Kind, work_dir: &Path) -> Result<Usage, String> {
+    match kind {
+        Kind::Claude => refresh_claude(work_dir),
+        Kind::Antigravity => {
+            let output = run(kind, work_dir, &["usage", "--json"])?;
+            parse_antigravity(&output).ok_or_else(|| "Antigravity sent an answer LLMDesk does not understand.".into())
+        }
+        _ => Err(format!("{} has no limits.", kind.label())),
+    }
+}
+
+/// `/usage` runs inside Claude Code without calling a model, and stores the result in its own
+/// state file in a form that is easier to read than the printed text.
+fn refresh_claude(work_dir: &Path) -> Result<Usage, String> {
+    let args = [
+        "-p",
+        "/usage",
+        // Should a future version ever treat this as a question, it is a cheap one.
+        "--model",
+        "haiku",
+        "--no-session-persistence",
+        // Without the user's hooks, plugins and servers, which have no part in this.
+        "--safe-mode",
+        "--output-format",
+        "json",
+    ];
+    #[derive(Deserialize)]
+    struct Answer {
+        total_cost_usd: f64,
+    }
+    let output = run(Kind::Claude, work_dir, &args)?;
+    let free = serde_json::from_slice::<Answer>(&output).is_ok_and(|answer| answer.total_cost_usd == 0.0);
+    if !free {
+        return Err("This Claude Code version cannot report usage by itself.".into());
+    }
+    // Not always new: Claude Code asks the server at most once in a while.
+    cached(Kind::Claude).ok_or_else(|| "Claude Code did not report new numbers.".into())
+}
+
+fn run(kind: Kind, work_dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let program: PathBuf = kind.program().ok_or_else(|| format!("{} was not found.", kind.label()))?;
+    let mut command = if paths::is_script(&program) {
+        let mut command = Command::new("cmd.exe");
+        command.arg("/d").arg("/c").arg(&program);
+        command
+    } else {
+        Command::new(&program)
+    };
+    // Otherwise Claude Code creates a memory folder for the work folder.
+    command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+    command.args(args).current_dir(work_dir).stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().map_err(|error| error.to_string())?;
+    if output.status.success() { Ok(output.stdout) } else { Err(format!("{} could not report usage.", kind.label())) }
+}
+
+/// Reads only the cached limits. The same file also holds account details, which are skipped.
+fn parse_claude(json: &[u8]) -> Option<Usage> {
+    #[derive(Deserialize)]
+    struct State {
+        #[serde(rename = "cachedUsageUtilization")]
+        usage: Option<Cached>,
+    }
+    #[derive(Deserialize)]
+    struct Cached {
+        #[serde(rename = "fetchedAtMs")]
+        at: u64,
+        utilization: Utilization,
+    }
+    #[derive(Deserialize)]
+    struct Utilization {
+        #[serde(default)]
+        limits: Vec<RawLimit>,
+    }
+    #[derive(Deserialize)]
+    struct RawLimit {
+        kind: String,
+        percent: f32,
+        resets_at: Option<String>,
+        scope: Option<serde_json::Value>,
+    }
+
+    let cached = serde_json::from_slice::<State>(json).ok()?.usage?;
+    let limits = cached.utilization.limits.into_iter().map(|raw| {
+        let label = match (raw.kind.as_str(), scope_name(raw.scope.as_ref())) {
+            ("session", _) => "Claude 5 hours".to_owned(),
+            ("weekly_all", _) => "Claude week".to_owned(),
+            (_, Some(scope)) => format!("{scope} week"),
+            (other, None) => format!("Claude {}", other.replace('_', " ")),
+        };
+        Limit { label, used: raw.percent.clamp(0.0, 100.0), resets: raw.resets_at.as_deref().and_then(parse_utc) }
+    });
+    let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(cached.at);
+    Some(Usage { limits: limits.collect(), at })
+}
+
+/// The scope's readable name, wherever it is nested.
+fn scope_name(scope: Option<&serde_json::Value>) -> Option<String> {
+    let scope = scope?;
+    if let Some(name) = scope.as_str().or_else(|| scope.get("display_name")?.as_str()) {
+        return Some(name.to_owned());
+    }
+    scope.as_object()?.values().find_map(|inner| scope_name(Some(inner).filter(|v| v.is_object())))
+}
+
+fn parse_antigravity(json: &[u8]) -> Option<Usage> {
+    #[derive(Deserialize)]
+    struct Answer {
+        command: Inner,
+    }
+    #[derive(Deserialize)]
+    struct Inner {
+        data: Data,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        groups: Vec<Group>,
+    }
+    #[derive(Deserialize)]
+    struct Group {
+        name: String,
+        buckets: Vec<Bucket>,
+    }
+    #[derive(Deserialize)]
+    struct Bucket {
+        window: String,
+        remaining_fraction: f32,
+        reset_time: Option<String>,
+    }
+
+    let groups = serde_json::from_slice::<Answer>(json).ok()?.command.data.groups;
+    let limits = groups.into_iter().flat_map(|group| {
+        let name = group.name.trim_end_matches(" Models").to_owned();
+        group.buckets.into_iter().map(move |bucket| Limit {
+            label: format!("{name} {}", if bucket.window == "weekly" { "week" } else { &bucket.window }),
+            used: ((1.0 - bucket.remaining_fraction) * 100.0).clamp(0.0, 100.0),
+            resets: bucket.reset_time.as_deref().and_then(parse_utc),
+        })
+    });
+    Some(Usage { limits: limits.collect(), at: SystemTime::now() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_claude_limits_including_scoped_ones() {
+        let json = br#"{"oauthAccount": {"emailAddress": "someone@example.com"}, "cachedUsageUtilization": {
+            "fetchedAtMs": 1000, "utilization": {"five_hour": {"utilization": 44}, "limits": [
+                {"kind": "session", "percent": 44, "resets_at": "2026-12-13T03:49:59.819428+00:00", "scope": null},
+                {"kind": "weekly_all", "percent": 10, "resets_at": null, "scope": null},
+                {"kind": "weekly_scoped", "percent": 120, "scope": {"model": {"display_name": "Opus"}}}]}}}"#;
+        let usage = parse_claude(json).unwrap();
+        let brief: Vec<_> = usage.limits.iter().map(|l| (l.label.as_str(), l.used, l.resets.is_some())).collect();
+        assert_eq!(brief, [("Claude 5 hours", 44.0, true), ("Claude week", 10.0, false), ("Opus week", 100.0, false)]);
+    }
+
+    #[test]
+    fn reads_antigravity_limits_as_used() {
+        let json = br#"{"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-20T01:20:07Z"}]}]}}}"#;
+        let usage = parse_antigravity(json).unwrap();
+        assert_eq!((usage.limits[0].label.as_str(), usage.limits[0].used), ("Gemini week", 25.0));
+    }
+
+    #[test]
+    fn unknown_formats_give_nothing() {
+        assert_eq!(parse_claude(b"{}"), None);
+        assert_eq!(parse_claude(b"not json"), None);
+        assert_eq!(parse_antigravity(br#"{"error": "signed out"}"#), None);
+    }
+}

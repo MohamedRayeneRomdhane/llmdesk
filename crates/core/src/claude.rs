@@ -9,6 +9,8 @@ use std::time::SystemTime;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::history::SessionInfo;
+use crate::launch::Kind;
 use crate::{paths, process};
 
 /// Transcripts reach hundreds of megabytes in total. Titles and prompts are repeated near the end,
@@ -17,25 +19,20 @@ const EDGE: u64 = 64 * 1024;
 /// Second attempt for files whose last line alone is larger than `EDGE`.
 const WIDE_EDGE: u64 = 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SessionInfo {
-    pub id: String,
-    pub title: String,
-    pub cwd: PathBuf,
-    pub modified: SystemTime,
-    /// Another running Claude Code process has this session open.
-    pub open_elsewhere: bool,
-}
-
 fn config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| paths::home().join(".claude"), PathBuf::from)
+}
+
+/// Claude Code's own state file. It also holds account details: read only single known fields.
+pub fn state_file() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(paths::home, PathBuf::from).join(".claude.json")
 }
 
 pub fn projects_dir() -> PathBuf {
     config_dir().join("projects")
 }
 
-fn live_dir() -> PathBuf {
+pub fn live_dir() -> PathBuf {
     config_dir().join("sessions")
 }
 
@@ -56,7 +53,7 @@ pub fn transcript(projects: &Path, id: &str) -> Option<PathBuf> {
     subfolders(projects).map(|dir| dir.join(&name)).find(|file| file.is_file())
 }
 
-/// Lists sessions, newest first. Remembers files that did not change, so refreshing is cheap.
+/// Lists sessions in no particular order. Remembers files that did not change, so refreshing is cheap.
 #[derive(Default)]
 pub struct SessionIndex {
     known: HashMap<PathBuf, (SystemTime, u64, Option<SessionInfo>)>,
@@ -64,10 +61,10 @@ pub struct SessionIndex {
 
 impl SessionIndex {
     pub fn refresh(&mut self) -> Vec<SessionInfo> {
-        self.refresh_from(&projects_dir(), &live_dir())
+        self.refresh_from(&projects_dir())
     }
 
-    fn refresh_from(&mut self, projects: &Path, live: &Path) -> Vec<SessionInfo> {
+    fn refresh_from(&mut self, projects: &Path) -> Vec<SessionInfo> {
         let mut previous = std::mem::take(&mut self.known);
         for dir in subfolders(projects) {
             for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -84,15 +81,7 @@ impl SessionIndex {
                 self.known.insert(path, (stamp.0, stamp.1, info));
             }
         }
-        let open: Vec<String> = live_sessions(live).map(|live| live.session_id).collect();
-        let mut sessions: Vec<SessionInfo> = self
-            .known
-            .values()
-            .filter_map(|(.., info)| info.clone())
-            .map(|info| SessionInfo { open_elsewhere: open.contains(&info.id), ..info })
-            .collect();
-        sessions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
-        sessions
+        self.known.values().filter_map(|(.., info)| info.clone()).collect()
     }
 }
 
@@ -117,7 +106,7 @@ fn read_session(path: &Path, modified: SystemTime, len: u64) -> Option<SessionIn
     // `claude --resume` only finds a session from the folder it was started in.
     let cwd = facts.cwd?;
     let title = facts.name.or(facts.title).or(facts.prompt)?;
-    Some(SessionInfo { id, title, cwd, modified, open_elsewhere: false })
+    Some(SessionInfo { kind: Kind::Claude, id, title, cwd, modified })
 }
 
 fn read_range(file: &mut File, start: u64, len: u64) -> Option<String> {
@@ -179,13 +168,21 @@ fn project_name(cwd: &str) -> String {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Live {
-    pid: u32,
-    session_id: String,
+pub struct Live {
+    pub pid: u32,
+    pub session_id: String,
     proc_start: Option<String>,
+    pub started_at: Option<u64>,
+    pub cwd: Option<String>,
+    pub name: Option<String>,
+    pub name_source: Option<String>,
+    pub status: Option<String>,
+    pub waiting_for: Option<String>,
+    pub status_updated_at: Option<u64>,
 }
 
-fn live_sessions(dir: &Path) -> impl Iterator<Item = Live> {
+/// Sessions with a running process.
+pub fn live_sessions(dir: &Path) -> impl Iterator<Item = Live> {
     let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
     files
         .filter(|path| path.extension().is_some_and(|e| e == "json"))
@@ -212,7 +209,7 @@ mod tests {
     }
 
     fn list(root: &TempDir) -> Vec<SessionInfo> {
-        SessionIndex::default().refresh_from(&root.path().join("projects"), &root.path().join("sessions"))
+        SessionIndex::default().refresh_from(&root.path().join("projects"))
     }
 
     #[test]
@@ -250,7 +247,7 @@ mod tests {
         fs::write(dir.join("a.jsonl"), "not json\n{\"type\":").unwrap();
         fs::write(dir.join("b.jsonl"), "").unwrap();
         assert!(list(&root).is_empty());
-        assert!(SessionIndex::default().refresh_from(Path::new("missing"), Path::new("missing")).is_empty());
+        assert!(SessionIndex::default().refresh_from(Path::new("missing")).is_empty());
     }
 
     #[cfg(windows)]

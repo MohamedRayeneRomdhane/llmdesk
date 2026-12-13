@@ -25,6 +25,8 @@ pub struct Settings {
     /// `None` follows the Windows animation setting.
     pub reduced_motion: Option<bool>,
     pub sidebar_open: bool,
+    pub activity_open: bool,
+    pub notifications: bool,
     pub default_shell: Kind,
     /// Most recent first.
     pub recent_folders: Vec<PathBuf>,
@@ -37,6 +39,8 @@ impl Default for Settings {
             font_size: 14.0,
             reduced_motion: None,
             sidebar_open: true,
+            activity_open: false,
+            notifications: true,
             default_shell: Kind::PowerShell,
             recent_folders: Vec::new(),
         }

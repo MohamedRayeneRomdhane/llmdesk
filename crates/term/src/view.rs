@@ -438,6 +438,28 @@ fn hash_row(cells: &[Cell], selected: impl Fn(usize) -> bool) -> u64 {
     hasher.finish().max(1)
 }
 
+/// One character in `width`. Symbols from fallback fonts are often wider than that, and would
+/// cover the next character at full size.
+fn symbol(ui: &Ui, mut job: LayoutJob, col: usize, width: f32, cell: Vec2) -> Option<Shape> {
+    if job.text.trim().is_empty() {
+        return None;
+    }
+    let at = pos2(col as f32 * cell.x, 0.0);
+    let galley = ui.painter().layout_job(job.clone());
+    let drawn = galley.mesh_bounds.width();
+    // Lines and blocks stick out on purpose, to join their neighbours.
+    let joins = job.text.starts_with(|c| matches!(c, '\u{2500}'..='\u{259f}'));
+    if joins || drawn <= width * 1.15 {
+        return Some(Shape::galley(at, galley, Color32::WHITE));
+    }
+    for section in &mut job.sections {
+        section.format.font_id.size *= width / drawn;
+    }
+    let galley = ui.painter().layout_job(job);
+    let center = vec2(0.0, (cell.y - galley.size().y) / 2.0);
+    Some(Shape::galley(at + center, galley, Color32::WHITE))
+}
+
 fn row_shapes(
     ui: &Ui,
     font: &FontId,
@@ -511,7 +533,8 @@ fn row_shapes(
         text.extend(c.zerowidth().into_iter().flatten());
         run.append(&text, 0.0, format);
         if alone {
-            flush(&mut run, run_start, &mut texts);
+            let columns = if c.flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
+            texts.extend(symbol(ui, std::mem::take(&mut run), col, columns * cell.x, cell));
         }
     }
     flush(&mut run, run_start, &mut texts);

@@ -5,17 +5,17 @@ use std::sync::mpsc;
 use std::time::SystemTime;
 
 use egui::Context;
-use llmdesk_core::claude::{SessionIndex, SessionInfo};
+use llmdesk_core::history::{History, SessionInfo};
 use llmdesk_core::launch::Kind;
 
-type Loaded = (SessionIndex, Vec<SessionInfo>, Vec<Kind>);
+type Loaded = (History, Vec<SessionInfo>, Vec<Kind>);
 
 pub struct Library {
     /// Newest first.
     pub sessions: Vec<SessionInfo>,
     pub kinds: Vec<Kind>,
     pub loaded: bool,
-    index: Option<SessionIndex>,
+    index: Option<History>,
     pending: Option<mpsc::Receiver<Loaded>>,
 }
 
@@ -25,7 +25,7 @@ impl Library {
             sessions: Vec::new(),
             kinds: Kind::ALL.to_vec(),
             loaded: false,
-            index: Some(SessionIndex::default()),
+            index: Some(History::default()),
             pending: None,
         }
     }
@@ -55,7 +55,7 @@ impl Library {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 // The thread panicked. Start over on the next refresh instead of staying stuck.
-                self.index = Some(SessionIndex::default());
+                self.index = Some(History::default());
                 self.pending = None;
             }
         }

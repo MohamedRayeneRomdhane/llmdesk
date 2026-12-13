@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::history::SessionInfo;
 use crate::{claude, paths};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,7 +59,8 @@ fn git_bash() -> Option<PathBuf> {
 pub struct Launch {
     pub kind: Kind,
     pub cwd: PathBuf,
-    /// Claude's session id. Chosen by LLMDesk for new sessions, so they can be resumed later.
+    /// Claude's session id, chosen by LLMDesk for new sessions, or Antigravity's conversation id,
+    /// known only after the first message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// Continue as a copy, leaving the original untouched. Used once, then cleared.
@@ -80,13 +82,14 @@ impl Launch {
         Self { kind, cwd: cwd.into(), session, fork_of: None, started: false }
     }
 
-    pub fn resume(session: &claude::SessionInfo) -> Self {
+    pub fn resume(session: &SessionInfo) -> Self {
         let session_id = Some(session.id.clone());
-        Self { kind: Kind::Claude, cwd: session.cwd.clone(), session: session_id, fork_of: None, started: true }
+        Self { kind: session.kind, cwd: session.cwd.clone(), session: session_id, fork_of: None, started: true }
     }
 
-    pub fn fork(session: &claude::SessionInfo) -> Self {
-        Self { fork_of: Some(session.id.clone()), ..Self::new(Kind::Claude, session.cwd.clone()) }
+    /// Only Claude Code can continue in a copy.
+    pub fn fork(id: &str, cwd: &Path) -> Self {
+        Self { fork_of: Some(id.to_owned()), ..Self::new(Kind::Claude, cwd) }
     }
 
     pub fn command(&self) -> Result<Command, String> {
@@ -111,6 +114,7 @@ impl Launch {
                 args(&["--resume", original, "--fork-session", "--session-id", id])
             }
             (Kind::Claude, Some(id), None) => args(&["--session-id", id]),
+            (Kind::Antigravity, Some(id), _) => args(&["--conversation", id]),
             (Kind::Antigravity, ..) if self.started => args(&["--continue"]),
             (Kind::PowerShell, ..) => args(&["-NoLogo"]),
             (Kind::GitBash, ..) => args(&["--login", "-i"]),
@@ -177,6 +181,8 @@ mod tests {
         assert!(launch.args(|_| false).is_empty());
         launch.started = true;
         assert_eq!(launch.args(|_| false), ["--continue"]);
+        launch.session = Some("known".into());
+        assert_eq!(launch.args(|_| false), ["--conversation", "known"]);
     }
 
     #[test]

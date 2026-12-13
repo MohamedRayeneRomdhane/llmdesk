@@ -1,11 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
 mod command;
 #[cfg(feature = "dev-tools")]
 mod dev;
 mod layout;
 mod library;
+mod meters;
+mod notify;
 mod pane;
 mod sidebar;
 mod tabs;
@@ -50,7 +53,7 @@ fn main() -> eframe::Result {
         .with_min_inner_size([480.0, 320.0])
         .with_maximized(workspace.maximized);
     #[cfg(feature = "dev-tools")]
-    let viewport = viewport.with_active(!dev.is_scripted());
+    let viewport = viewport.with_active(!dev.in_background());
 
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
