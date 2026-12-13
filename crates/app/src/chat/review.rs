@@ -265,14 +265,20 @@ impl Entry {
             }
 
             let (painter, left) = (ui.painter(), rect.left() + 44.0);
-            let room = right.left() - left - 100.0;
+            // The name matters most. The rest only shows where it fits.
+            let free = buttons.min_rect().left() - left - 8.0;
+            let room = if free > 170.0 { free - 76.0 } else { free };
             let end = line(painter, pos2(left, center), &name, 14.0, theme.text, room);
             let folder = path.parent().map(|folder| folder.strip_prefix(cwd).unwrap_or(folder));
             let folder = folder.map(|folder| folder.display().to_string()).unwrap_or_default();
-            let end = line(painter, pos2(end + 8.0, center), &folder, 12.5, theme.dim, room - (end - left));
-            let (added, removed) = self.counts;
-            let end = line(painter, pos2(end + 10.0, center), &format!("+{added}"), 12.5, theme.good, 45.0);
-            line(painter, pos2(end + 6.0, center), &format!("−{removed}"), 12.5, theme.danger, 45.0);
+            let rest = room - (end - left) - 8.0;
+            let shown = !folder.is_empty() && rest > 24.0;
+            let end = if shown { line(painter, pos2(end + 8.0, center), &folder, 12.5, theme.dim, rest) } else { end };
+            if room < free {
+                let (added, removed) = self.counts;
+                let end = line(painter, pos2(end + 8.0, center), &format!("+{added}"), 12.5, theme.good, 34.0);
+                line(painter, pos2(end + 5.0, center), &format!("−{removed}"), 12.5, theme.danger, 34.0);
+            }
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             if response.clicked() {
                 self.open = !self.open;
