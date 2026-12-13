@@ -14,6 +14,7 @@ pub struct Script {
     queue: VecDeque<Vec<Event>>,
     pointer: Pos2,
     modifiers: Modifiers,
+    sent: Modifiers,
     focused: bool,
     pub notify: bool,
     resume_at: Instant,
@@ -30,6 +31,7 @@ impl Script {
             queue: VecDeque::new(),
             pointer: Pos2::ZERO,
             modifiers: Modifiers::NONE,
+            sent: Modifiers::NONE,
             focused: true,
             notify: false,
             resume_at: Instant::now() + Duration::from_millis(500),
@@ -40,7 +42,9 @@ impl Script {
 
     pub fn inject(&mut self, _ctx: &Context, input: &mut RawInput) {
         input.focused = self.focused;
-        input.events = vec![Event::ModifiersChanged(self.modifiers)];
+        // Any event makes the window paint again, so there must be none without a reason.
+        let sent = std::mem::replace(&mut self.sent, self.modifiers);
+        input.events = if sent == self.modifiers { Vec::new() } else { vec![Event::ModifiersChanged(self.modifiers)] };
         input.events.extend(self.queue.pop_front().unwrap_or_default());
     }
 

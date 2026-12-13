@@ -21,7 +21,7 @@ use crate::launch::Kind;
 use crate::models::{Effort, Model, display_name};
 
 pub use conversation::{Conversation, Meta, State, Store, import};
-pub use tools::ToolKind;
+pub use tools::{ToolKind, kind_of};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

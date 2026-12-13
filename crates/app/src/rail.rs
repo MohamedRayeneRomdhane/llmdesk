@@ -44,6 +44,7 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, theme: &Theme) -> Vec<Action> {
         }
     }
     let mut pages = vec![(icons::GRID, "Overview", "What everyone is doing", Page::Board, attention)];
+    pages.push((icons::PEOPLE, "Office", "See your agents at work (Ctrl+Shift+F)", Page::Office, None));
     pages.push((icons::WRENCH, "Tools", "Skills, MCP servers and agent definitions", Page::Tools, None));
     let jobs = (content.jobs > 0).then_some((content.jobs, theme.dim));
     pages.push((icons::CHIP, "Models", "Models and limits", Page::Models, jobs));

@@ -11,7 +11,7 @@ use crate::chat::choose;
 use crate::theme::{Motion, Theme};
 use crate::widgets::{card, dim, page};
 
-const KEYS: [(&str, &str); 20] = [
+const KEYS: [(&str, &str); 21] = [
     ("Enter", "Send the message"),
     ("Shift+Enter", "Start a new line"),
     ("Esc", "Stop the answer"),
@@ -30,6 +30,7 @@ const KEYS: [(&str, &str); 20] = [
     ("Alt+Arrow", "Move between panes"),
     ("Ctrl+Shift+B", "Show or hide the list"),
     ("Ctrl+Shift+O", "Overview"),
+    ("Ctrl+Shift+F", "Office"),
     ("Ctrl+Shift+A", "Show what agents are doing"),
     ("Ctrl+Plus, Ctrl+Minus", "Text size"),
 ];

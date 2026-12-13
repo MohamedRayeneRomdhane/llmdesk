@@ -157,6 +157,14 @@ impl Chats {
         }
     }
 
+    /// Ends the work at once. What was said so far stays.
+    pub fn stop(&mut self, id: &str) {
+        self.save(id);
+        if let Some(chat) = self.open.remove(id) {
+            std::thread::spawn(move || drop(chat));
+        }
+    }
+
     /// Ends its program, so that the session can go on in a terminal.
     pub fn release(&mut self, id: &str) {
         self.save(id);

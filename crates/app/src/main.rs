@@ -16,6 +16,7 @@ mod meters;
 mod models;
 mod models_page;
 mod notify;
+mod office_page;
 mod pane;
 mod rail;
 mod settings_page;

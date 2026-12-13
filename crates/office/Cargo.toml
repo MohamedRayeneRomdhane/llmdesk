@@ -1,0 +1,12 @@
+[package]
+name = "llmdesk-office"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true

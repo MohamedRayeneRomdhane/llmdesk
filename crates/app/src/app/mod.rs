@@ -2,6 +2,7 @@
 
 mod files;
 mod lists;
+mod office;
 mod screen;
 
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,7 @@ use crate::meters::Meters;
 use crate::models::{FileIndex, JobKind, Models};
 use crate::models_page::ModelsPage;
 use crate::notify::Notifier;
+use crate::office_page::OfficePage;
 use crate::pane::{Pane, Terminal};
 use crate::sidebar::Sidebar;
 use crate::status::Statuses;
@@ -47,6 +49,7 @@ pub enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Board,
+    Office,
     Tools,
     Models,
     Settings,
@@ -156,6 +159,11 @@ pub enum Action {
 
     /// Go to the agent's pane, or show it in the activity panel.
     ShowAgent(AgentId),
+    /// The second one gets a message about the work of the first, ready to send.
+    HandOver(AgentId, AgentId),
+    /// Stops the work and closes the tab, after a question. The second one does it.
+    SendHome(AgentId),
+    SendHomeNow(AgentId),
     RefreshUsage,
     ToggleSidebar,
     ToggleActivity,
@@ -233,6 +241,9 @@ pub struct App {
     sidebar: Sidebar,
     models_page: ModelsPage,
     tools_page: ToolsPage,
+    office_page: OfficePage,
+    /// Messages between agents up to here were shown in the office.
+    heard_until: SystemTime,
     tree: Tree,
     /// Never empty, and neither are the tabs of each once the window is open.
     spaces: Vec<Space>,
@@ -292,6 +303,8 @@ impl App {
             sidebar: Sidebar::default(),
             models_page: ModelsPage::default(),
             tools_page: ToolsPage::default(),
+            office_page: OfficePage::default(),
+            heard_until: SystemTime::now(),
             tree: Tree::default(),
             spaces: Vec::new(),
             space: workspace.space,
@@ -594,6 +607,9 @@ impl App {
             Action::Notify(text) => self.notify(text),
 
             Action::ShowAgent(id) => self.show_agent(id),
+            Action::HandOver(from, to) => self.hand_over(&from, &to),
+            Action::SendHome(id) => self.ask_to_send_home(id),
+            Action::SendHomeNow(id) => self.send_home(&id),
             Action::RefreshUsage => self.meters.refresh(ctx),
             Action::ToggleActivity => self.change_settings(|s| s.activity_open = !s.activity_open),
             Action::ToggleNotifications => self.change_settings(|s| s.notifications = !s.notifications),
@@ -782,6 +798,11 @@ impl App {
             }
             // A subagent, or a session in another window.
             None => {
+                // Beside the conversation it works for, if that is open here.
+                let root = office::root(&id);
+                let boss = self.pane_of(root).or_else(|| self.pane_of(self.chats.of_session(root)?));
+                boss.into_iter().for_each(|pane| self.go_to(pane));
+                self.page = None;
                 self.selected = Some(id);
                 if !self.settings.activity_open {
                     self.change_settings(|s| s.activity_open = true);
@@ -1025,11 +1046,14 @@ impl App {
     fn shortcuts(&mut self, ctx: &Context) {
         const CTRL_SHIFT: Modifiers = Modifiers::CTRL.plus(Modifiers::SHIFT);
         const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
+        // Escape closes an open menu first.
+        let menu = egui::Popup::is_any_open(ctx);
         let split = self.tab().is_some_and(|tab| matches!(tab.layout, Node::Split { .. }));
         let shell = Action::OpenTerminal(Launch::new(self.settings.default_shell, self.current_folder()), Place::Tab);
         // Programs in terminals use most keys with Ctrl themselves.
         let free = self.page.is_some() || !matches!(self.focused(), Some(Pane::Terminal(_)));
         let board = (self.page != Some(Page::Board)).then_some(Page::Board);
+        let office = (self.page != Some(Page::Office)).then_some(Page::Office);
         let arrow = |key, direction| (split, Modifiers::ALT, key, Action::Focus(direction));
         let table = [
             (true, Modifiers::CTRL, Key::K, Action::OpenPalette),
@@ -1045,7 +1069,8 @@ impl App {
             (true, CTRL_SHIFT, Key::E, Action::ShowFiles),
             (true, CTRL_SHIFT, Key::A, Action::ToggleActivity),
             (true, CTRL_SHIFT, Key::O, Action::ShowPage(board)),
-            (self.page.is_some(), Modifiers::NONE, Key::Escape, Action::ShowPage(None)),
+            (true, CTRL_SHIFT, Key::F, Action::ShowPage(office)),
+            (self.page.is_some() && !menu, Modifiers::NONE, Key::Escape, Action::ShowPage(None)),
             (true, ALT_SHIFT, Key::Plus, Action::Split(Axis::Row)),
             (true, ALT_SHIFT, Key::Equals, Action::Split(Axis::Row)),
             (true, ALT_SHIFT, Key::Minus, Action::Split(Axis::Column)),

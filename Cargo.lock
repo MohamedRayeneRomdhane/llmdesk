@@ -1277,6 +1277,7 @@ dependencies = [
  "egui",
  "image",
  "llmdesk-core",
+ "llmdesk-office",
  "llmdesk-rich",
  "llmdesk-term",
  "png",
@@ -1293,6 +1294,13 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "llmdesk-office"
+version = "0.0.1"
+dependencies = [
+ "png",
 ]
 
 [[package]]

@@ -161,6 +161,10 @@ impl Agents {
         self.list.iter().find(|agent| agent.info.id == id)
     }
 
+    pub fn all(&self) -> impl Iterator<Item = &Agent> {
+        self.list.iter()
+    }
+
     /// Sessions in a steady order, so rows do not jump while the user aims at them.
     pub fn sessions(&self) -> impl Iterator<Item = &Agent> {
         self.list.iter().filter(|agent| agent.info.parent.is_none())

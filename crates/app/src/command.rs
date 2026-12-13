@@ -232,6 +232,7 @@ fn icon(action: &Action) -> &'static str {
     match action {
         Action::NewChat(_) | Action::NewChatElsewhere => icons::ADD,
         Action::ShowPage(Some(Page::Board)) => icons::GRID,
+        Action::ShowPage(Some(Page::Office)) => icons::PEOPLE,
         Action::ShowPage(Some(Page::Models)) => icons::CHIP,
         Action::ShowPage(Some(Page::Tools)) => icons::WRENCH,
         Action::ShowFiles => icons::FOLDER,

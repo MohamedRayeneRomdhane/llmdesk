@@ -85,6 +85,24 @@ pub fn describe(id: &str, name: &str, input: &Value) -> ToolCall {
     }
 }
 
+/// What a tool is for, when only its name is known. The names come from different providers.
+pub fn kind_of(name: &str) -> ToolKind {
+    let known = describe("", name, &Value::Null).kind;
+    if known != ToolKind::Other {
+        return known;
+    }
+    let name = name.to_lowercase();
+    let words: [(&[&str], ToolKind); 5] = [
+        (&["command", "terminal", "execute"], ToolKind::Run),
+        (&["web", "url", "browser"], ToolKind::Web),
+        (&["search", "find", "grep"], ToolKind::Search),
+        (&["write", "edit", "replace"], ToolKind::Edit),
+        (&["read", "view", "list"], ToolKind::Read),
+    ];
+    let matching = words.iter().find(|(words, _)| words.iter().any(|word| name.contains(word)));
+    matching.map_or(ToolKind::Other, |(_, kind)| *kind)
+}
+
 /// The step in progress, and how many are done.
 fn todo(input: &Value) -> String {
     let Some(steps) = input.get("todos").and_then(Value::as_array) else { return String::new() };
@@ -129,6 +147,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn tools_of_all_providers_have_a_kind() {
+        use ToolKind::*;
+        let names = ["Bash", "run command", "search web", "grep search", "view file", "replace file content", "Skill"];
+        assert_eq!(names.map(kind_of), [Run, Run, Web, Search, Read, Edit, Other]);
+    }
 
     #[test]
     fn calls_read_like_short_sentences() {

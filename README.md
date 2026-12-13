@@ -2,7 +2,7 @@
 
 A light native app to talk to and manage AI agents: Claude (through Claude Code), Gemini (through
 Antigravity) and local models (through Ollama) in one conversation layout. Projects, workspaces and an overview show
-who works, who needs you and what is done. Files open beside the conversation, and one page manages skills, MCP
+who works, who needs you and what is done. In the office, the same agents are small people whose work you can watch. Files open beside the conversation, and one page manages skills, MCP
 servers and agent definitions. Windows first, written in Rust. Early development.
 
 ## Run
@@ -25,6 +25,7 @@ Everything LLMDesk creates stays in this folder. Settings and open tabs are in `
 | Ctrl+N / Ctrl+Shift+W | New conversation / close it. Work goes on after closing |
 | Ctrl+K | Search conversations, folders and commands. Ctrl+Enter opens beside the current one |
 | Ctrl+Shift+O | Overview |
+| Ctrl+Shift+F | Office |
 | Ctrl+Shift+E | Files of the project. Drag one onto a conversation to add it, Ctrl+click opens it in its own tab |
 | Ctrl+S / Ctrl+F | In a file: save / find |
 | Ctrl+Shift+T | New terminal |
@@ -35,6 +36,19 @@ Everything LLMDesk creates stays in this folder. Settings and open tabs are in `
 
 In a terminal: select and Ctrl+C or right-click to copy, right-click to paste, Ctrl+click to open a
 link, Shift+drag to select while a program uses the mouse.
+
+## The office
+
+Every conversation and session is a person at a desk, and subagents are small robots beside them. What they do is what
+really happens: someone at the servers runs a command, at the shelves reads files, in a phone booth looks something up
+on the web. A raised hand means that they need you. Those with nothing to do have a coffee.
+
+- Click someone to open the conversation. Rest the pointer on them for the model, the task and the size.
+- Drag someone to a desk to give it to them, or onto someone else to hand over the work. LLMDesk writes the message,
+  and you send it. Drag them to the door to stop.
+- The lamps and windows work, and the sky follows your clock. The door starts a new conversation.
+
+Turn off animations in the settings if you prefer everyone to stay in place.
 
 ## What it reads
 

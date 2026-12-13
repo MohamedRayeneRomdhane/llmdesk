@@ -138,6 +138,7 @@ impl App {
     fn show_page(&mut self, ui: &mut Ui, page: Page) -> Vec<Action> {
         match page {
             Page::Board => board::show(ui, &self.cards(), self.theme),
+            Page::Office => self.office(ui),
             Page::Tools => {
                 let folder = self.current_folder();
                 self.tools_page.show(ui, &folder, &self.lists.folders, self.theme)

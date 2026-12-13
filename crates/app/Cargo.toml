@@ -11,6 +11,7 @@ dev-tools = ["dep:png"]
 
 [dependencies]
 llmdesk-core.workspace = true
+llmdesk-office.workspace = true
 llmdesk-rich.workspace = true
 llmdesk-term.workspace = true
 eframe = { workspace = true, features = ["clipboard", "glow", "links", "system_fonts"] }

@@ -79,6 +79,23 @@ pub fn system_prefers_reduced_motion() -> bool {
     false
 }
 
+/// The time on the clock of this computer, such as 13.5 for half past one.
+#[cfg(windows)]
+pub fn local_hours() -> f32 {
+    // SAFETY: the call only fills in the structure it is given, for which zeros are valid.
+    let now = unsafe {
+        let mut now = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now);
+        now
+    };
+    f32::from(now.wHour) + f32::from(now.wMinute) / 60.0 + f32::from(now.wSecond) / 3600.0
+}
+
+#[cfg(not(windows))]
+pub fn local_hours() -> f32 {
+    12.0
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

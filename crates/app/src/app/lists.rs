@@ -185,6 +185,7 @@ impl App {
         let title = format!("Open {} in another folder…", shell.label());
         items.push(Item::new(title, "", Action::ChooseFolder(shell)).kind(shell));
         items.extend([
+            Item::new("Office", "See your agents at work", Action::ShowPage(Some(Page::Office))).hint("Ctrl+Shift+F"),
             Item::new("Overview", "Who is working, and who needs you", Action::ShowPage(Some(Page::Board)))
                 .hint("Ctrl+Shift+O"),
             Item::new("Models", "Plans, downloads and local models", Action::ShowPage(Some(Page::Models))),

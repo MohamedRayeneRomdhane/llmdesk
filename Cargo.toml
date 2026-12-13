@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 llmdesk-core = { path = "crates/core" }
+llmdesk-office = { path = "crates/office" }
 llmdesk-rich = { path = "crates/rich" }
 llmdesk-term = { path = "crates/term" }
 alacritty_terminal = "0.26"

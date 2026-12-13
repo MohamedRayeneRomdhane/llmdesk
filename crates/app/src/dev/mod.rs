@@ -4,18 +4,21 @@
 //!   In the background it stays behind other windows, which makes the latency a little worse.
 //! - `--script FILE` plays input from a file. Real mouse and keyboard input is ignored, so a test
 //!   neither disturbs nor depends on what else happens on the desktop.
+//! - `--crowd N` fills the office with pretend agents, to see and measure it when it is full.
 
 mod probe;
 mod script;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use egui::{Context, RawInput};
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::store::{Node, Space, Workspace};
+use llmdesk_office::{Doing, Guest, Team};
 
 use crate::app::App;
+use crate::office_page::Visitor;
 use crate::pane::Pane;
 
 #[derive(Default)]
@@ -23,6 +26,7 @@ pub struct Dev {
     probe: Option<probe::Probe>,
     script: Option<script::Script>,
     background: bool,
+    crowd: usize,
     kept_painting: bool,
 }
 
@@ -39,6 +43,7 @@ impl Dev {
             match arg.as_str() {
                 "--tabs" => tabs = value().parse().expect("a number"),
                 "--probe" => dev.probe = Some(probe::Probe::new(value().into())),
+                "--crowd" => dev.crowd = value().parse().expect("a number"),
                 "--background" => dev.background = true,
                 "--script" => dev.script = Some(script::Script::load(&value())),
                 other => panic!("unknown argument {other}"),
@@ -56,6 +61,24 @@ impl Dev {
     /// Whether the window opens behind others.
     pub fn in_background(&self) -> bool {
         self.script.is_some() || self.background
+    }
+
+    /// They change what they do every few seconds, each at another time.
+    pub fn crowd(&self) -> Vec<Visitor> {
+        use Doing::*;
+        const TITLES: [&str; 5] =
+            ["Fix the login", "Write the release notes", "Compare two libraries", "Clean up tests", "Plan the trip"];
+        const DOING: [Doing; 9] = [Writing, Running, Writing, Reading, Thinking, Idle, Browsing, Waiting, Thinking];
+        let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() as usize;
+        let one = |number: usize| {
+            let parent = (number % 4 == 3).then(|| format!("crowd {}", number - 1));
+            let kind = [Kind::Claude, Kind::Antigravity, Kind::Ollama][number % 3];
+            let team = [Team::Claude, Team::Gemini, Team::Local][number % 3];
+            let doing = DOING[(seconds / 8 + number * 5) % DOING.len()];
+            let guest = Guest { id: format!("crowd {number}"), parent, team, doing };
+            Visitor { guest, title: TITLES[number % TITLES.len()].into(), kind }
+        };
+        (0..self.crowd).map(one).collect()
     }
 
     pub fn inject(&mut self, ctx: &Context, input: &mut RawInput) {

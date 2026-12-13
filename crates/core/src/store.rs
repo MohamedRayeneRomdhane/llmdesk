@@ -1,5 +1,6 @@
 //! Settings and the saved workspace, as small JSON files in the data folder.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,22 @@ pub enum Theme {
     Light,
 }
 
+/// How the user left the office.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Office {
+    pub lamps: [bool; 3],
+    pub open_windows: Vec<bool>,
+    /// Desks given to conversations.
+    pub desks: HashMap<String, usize>,
+}
+
+impl Default for Office {
+    fn default() -> Self {
+        Self { lamps: [true; 3], open_windows: Vec::new(), desks: HashMap::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -36,6 +53,7 @@ pub struct Settings {
     pub choice: Choice,
     /// Most recent first.
     pub recent_folders: Vec<PathBuf>,
+    pub office: Office,
 }
 
 impl Default for Settings {
@@ -51,6 +69,7 @@ impl Default for Settings {
             default_shell: Kind::PowerShell,
             choice: Choice::default(),
             recent_folders: Vec::new(),
+            office: Office::default(),
         }
     }
 }
