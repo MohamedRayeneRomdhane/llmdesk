@@ -58,7 +58,11 @@ pub fn lines<'a>(old: &'a str, new: &'a str) -> Vec<(Change, &'a str)> {
 
 /// Added and removed lines.
 pub fn counts(diff: &Diff) -> (usize, usize) {
-    let lines = lines(&diff.old, &diff.new);
+    count(&diff.old, &diff.new)
+}
+
+pub fn count(old: &str, new: &str) -> (usize, usize) {
+    let lines = lines(old, new);
     let count = |wanted| lines.iter().filter(|(change, _)| *change == wanted).count();
     (count(Change::Added), count(Change::Removed))
 }

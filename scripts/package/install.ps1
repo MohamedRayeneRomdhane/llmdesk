@@ -17,7 +17,7 @@ param(
     [switch]$RemoveData
 )
 $ErrorActionPreference = 'Stop'
-$files = 'llmdesk.exe', 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-LICENSES.txt', 'install.cmd', 'install.ps1', 'uninstall.cmd'
+$files = 'llmdesk.exe', 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-LICENSES.txt', 'install.cmd', 'install.ps1', 'copies.ps1', 'uninstall.cmd'
 $shortcut = Join-Path $StartMenu 'LLMDesk.lnk'
 
 function Assert-Closed([string]$Folder) {
@@ -34,6 +34,9 @@ if ($Remove) {
         if ((Read-Host "Remove LLMDesk from $folder? Type yes to continue") -ne 'yes') { 'Cancelled.'; exit }
         $RemoveData = (Read-Host 'Also delete your conversations and settings? Type yes to delete them') -eq 'yes'
     }
+    $data = Join-Path $folder 'data'
+    . (Join-Path $folder 'copies.ps1')
+    if ($RemoveData -and -not (Remove-ProjectCopies $data)) { throw 'Stopped, so that no work is lost. Nothing else was removed.' }
     if (Test-Path -LiteralPath $shortcut) {
         # Only our own entry, not that of another copy.
         $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
@@ -41,7 +44,6 @@ if ($Remove) {
     }
     # Only what was installed. Anything else in this folder is not ours to delete.
     foreach ($file in $files) { Remove-Item -LiteralPath (Join-Path $folder $file) -ErrorAction SilentlyContinue }
-    $data = Join-Path $folder 'data'
     if ($RemoveData -and (Test-Path -LiteralPath $data)) { Remove-Item -LiteralPath $data -Recurse -Force }
     elseif (Test-Path -LiteralPath $data) { "Your conversations are still in $data" }
     Set-Location $env:TEMP

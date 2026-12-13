@@ -2,8 +2,8 @@
 
 use egui::{CollapsingHeader, ComboBox, Grid, RichText, Slider, Ui, vec2};
 use llmdesk_core::launch::Kind;
-use llmdesk_core::paths;
 use llmdesk_core::store::{Settings, Theme as ThemeChoice};
+use llmdesk_core::{paths, releases};
 use llmdesk_rich::bold;
 
 use crate::app::Action;
@@ -16,7 +16,7 @@ const KEYS: [(&str, &str); 22] = [
     ("Shift+Enter", "Start a new line"),
     ("Esc", "Stop the answer"),
     ("Arrow up", "Bring back your last message"),
-    ("/ and @", "Commands and files, while writing"),
+    ("/ and @", "Your prompts, commands and files, while writing"),
     ("Alt+Y, Alt+A, Alt+N", "Allow once, always allow, refuse"),
     ("Ctrl+M", "Change the model"),
     ("Ctrl+N", "New conversation"),
@@ -62,6 +62,9 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, motion: Motion, kinds: &[Kind]
             row(ui, "Notifications", "When LLMDesk is in the background", theme, |ui| {
                 ui.checkbox(&mut settings.notifications, "Tell me when someone needs me or is done");
             });
+            row(ui, "Plan limits", "At 80%, or when the pace is too high", theme, |ui| {
+                ui.checkbox(&mut settings.usage_warnings, "Warn me before a limit is reached");
+            });
             row(ui, "Terminal", "Used for new terminals", theme, |ui| {
                 ComboBox::from_id_salt("shell").selected_text(settings.default_shell.label()).show_ui(ui, |ui| {
                     for kind in kinds {
@@ -80,6 +83,24 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, motion: Motion, kinds: &[Kind]
                 }
                 ui.label(dim(paths::data_dir().display().to_string(), theme));
             });
+        });
+        group(ui, "Updates", theme, |ui| {
+            row(ui, "New versions", "Asks GitHub, which sees your IP address", theme, |ui| {
+                if ui.checkbox(&mut settings.check_updates, "Look once a day").changed() && settings.check_updates {
+                    actions.push(Action::CheckUpdates);
+                }
+                if ui.button("Look now").clicked() {
+                    actions.push(Action::CheckUpdates);
+                }
+            });
+            if let Some(version) = &settings.newer_version {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("LLMDesk {version} is there.")).color(theme.accent));
+                    if ui.button("Open the download page").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(releases::page(version)));
+                    }
+                });
+            }
         });
         // Long, and rarely needed.
         CollapsingHeader::new(RichText::new("Keyboard shortcuts").font(bold(15.0))).show(ui, |ui| {

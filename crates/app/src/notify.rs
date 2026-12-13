@@ -13,12 +13,12 @@ pub struct Notifier {
 
 impl Notifier {
     /// A newer notification replaces an older one.
-    pub fn show(&mut self, ctx: &egui::Context, title: &str, body: &str, about: AgentId) {
+    pub fn show(&mut self, ctx: &egui::Context, title: &str, body: &str, about: Option<AgentId>) {
         if self.icon.is_none() {
             self.icon = imp::Icon::new(ctx);
         }
         if self.icon.as_mut().is_some_and(|icon| icon.show(title, body)) {
-            self.about = Some(about);
+            self.about = about;
         }
     }
 

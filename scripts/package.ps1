@@ -1,6 +1,8 @@
 # Builds the files for a release into target\dist: a zip that works from any folder, and its checksum.
-#   package.ps1 [-SkipBuild]
-param([switch]$SkipBuild)
+#   package.ps1 [-SkipBuild] [-Sign <thumbprint>]
+# -Sign needs a code signing certificate in your Windows certificate store (Cert:\CurrentUser\My). It also asks a
+# timestamp server on the internet, so that the signature stays valid after the certificate ends.
+param([switch]$SkipBuild, [string]$Sign, [string]$TimestampServer = 'http://timestamp.digicert.com')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location $root
@@ -22,6 +24,12 @@ try {
     if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
     New-Item -ItemType Directory -Force $folder | Out-Null
     Copy-Item $exe, LICENSE-MIT, LICENSE-APACHE, scripts\package\* $folder
+    if ($Sign) {
+        $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$Sign"
+        $options = @{ Certificate = $certificate; HashAlgorithm = 'SHA256'; TimestampServer = $TimestampServer }
+        $signature = Set-AuthenticodeSignature -FilePath "$folder\llmdesk.exe" @options
+        if ($signature.Status -ne 'Valid') { throw "The program could not be signed: $($signature.StatusMessage)" }
+    }
     # The pictures stay in the repository.
     $readme = [IO.File]::ReadAllText("$root\README.md") -replace '(?m)^(!\[|\*All pictures).*\r?\n\r?\n', ''
     [IO.File]::WriteAllText("$root\$folder\README.md", $readme)

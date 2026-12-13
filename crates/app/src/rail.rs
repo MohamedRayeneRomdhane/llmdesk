@@ -22,6 +22,8 @@ pub struct Content<'a> {
     pub ready: usize,
     /// Downloads and similar jobs.
     pub jobs: usize,
+    /// There is a newer version of LLMDesk.
+    pub update: bool,
     pub meters: &'a Meters,
 }
 
@@ -46,7 +48,7 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, usage_box: &mut UsageBox, theme:
     }
     let mut pages = vec![(icons::GRID, "Overview", "What everyone is doing", Page::Board, attention)];
     pages.push((icons::PEOPLE, "Office", "See your agents at work (Ctrl+Shift+F)", Page::Office, None));
-    pages.push((icons::WRENCH, "Tools", "Skills, MCP servers and agent definitions", Page::Tools, None));
+    pages.push((icons::WRENCH, "Tools", "Prompts, scheduled tasks, skills and MCP servers", Page::Tools, None));
     let jobs = (content.jobs > 0).then_some((content.jobs, theme.dim));
     pages.push((icons::CHIP, "Models", "Downloads, local models and what you can choose from", Page::Models, jobs));
     for (icon, label, hint, page, badge) in pages {
@@ -68,7 +70,9 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, usage_box: &mut UsageBox, theme:
     }
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("settings").max_rect(settings));
     let chosen = content.page == Some(Page::Settings);
-    if item(&mut ui, icons::SETTINGS, "Settings", "Settings", chosen, None, theme) {
+    let (hint, badge) =
+        if content.update { ("A new version is there", Some((1, theme.accent))) } else { ("Settings", None) };
+    if item(&mut ui, icons::SETTINGS, "Settings", hint, chosen, badge, theme) {
         actions.push(Action::ShowPage((!chosen).then_some(Page::Settings)));
     }
     actions

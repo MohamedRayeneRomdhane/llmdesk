@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Diff, ToolCall, text};
+use super::{Diff, Extent, ToolCall, text};
 use crate::claude_live::clip;
 use crate::paths;
 
@@ -44,10 +44,16 @@ pub fn describe(id: &str, name: &str, input: &Value) -> ToolCall {
         "Write" | "Edit" => {
             let path = field("file_path").to_owned();
             let (old, new) = match name {
-                "Write" => (String::new(), field("content")),
-                _ => (cut(field("old_string")), field("new_string")),
+                "Write" => (String::new(), cut(field("content"))),
+                _ => (cut(field("old_string")), cut(field("new_string"))),
             };
-            let diff = Some(Diff { path, old, new: cut(new) });
+            let extent = match input["replace_all"].as_bool() {
+                // What was there before comes with the result.
+                _ if name == "Write" || is_cut(&old) || is_cut(&new) => Extent::Unknown,
+                Some(true) => Extent::Everywhere,
+                _ => Extent::Text,
+            };
+            let diff = Some(Diff { path, old, new, extent });
             ToolCall { diff, ..call(ToolKind::Edit, if name == "Write" { "Write" } else { "Edit" }, file("file_path")) }
         }
         "Bash" | "PowerShell" => {
@@ -127,6 +133,13 @@ pub fn output(content: &Value) -> String {
     }
 }
 
+const LEFT_OUT: &str = " characters left out …\n";
+
+/// Whether `cut` took something out.
+pub fn is_cut(text: &str) -> bool {
+    text.len() > LONGEST && text.contains(LEFT_OUT)
+}
+
 /// Keeps the beginning and the end.
 pub fn cut(text: &str) -> String {
     if text.len() <= LONGEST {
@@ -139,7 +152,7 @@ pub fn cut(text: &str) -> String {
         at
     };
     let (head, tail) = (edge(LONGEST / 2), edge(text.len() - LONGEST / 2));
-    format!("{}\n… {} characters left out …\n{}", &text[..head], tail - head, &text[tail..])
+    format!("{}\n… {}{LEFT_OUT}{}", &text[..head], tail - head, &text[tail..])
 }
 
 #[cfg(test)]
@@ -173,7 +186,7 @@ mod tests {
     #[test]
     fn edits_carry_their_change() {
         let diff = describe("1", "Edit", &json!({"file_path": "a", "old_string": "x", "new_string": "y"})).diff;
-        assert_eq!(diff, Some(Diff { path: "a".into(), old: "x".into(), new: "y".into() }));
+        assert_eq!(diff, Some(Diff { path: "a".into(), old: "x".into(), new: "y".into(), extent: Extent::Text }));
     }
 
     #[test]

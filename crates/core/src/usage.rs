@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::launch::Kind;
-use crate::time::parse_utc;
+use crate::time::{parse_utc, short};
 use crate::{antigravity, claude, process};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +39,38 @@ impl Limit {
         let remaining = passed.mul_f32((100.0 - self.used).max(0.0) / self.used);
         (remaining < left).then_some(remaining)
     }
+}
+
+/// A warning that was already given. Holds until that limit starts over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Warned {
+    pub what: String,
+    pub resets: SystemTime,
+}
+
+/// What the user should know before it is too late. Each warning is given once until its limit starts
+/// over, which `warned` remembers.
+pub fn warning(name: &str, limit: &Limit, warned: &mut Vec<Warned>, now: SystemTime) -> Option<String> {
+    let used = limit.used_at(now);
+    let resets = limit.resets.filter(|at| *at > now)?;
+    let left = short(resets.duration_since(now).unwrap_or_default());
+    let label = limit.label.to_lowercase();
+    let (what, text) = if used >= 80.0 {
+        ("full", format!("{used:.0}% of your {name} limit for {label} is used. It starts over in {left}."))
+    } else {
+        let end = short(limit.runs_out(now).filter(|_| used >= 50.0)?);
+        ("pace", format!("At this pace your {name} limit for {label} is used up in {end}. It starts over in {left}."))
+    };
+    // Providers report the same time with small differences.
+    let window = limit.window.unwrap_or(FIVE_HOURS) / 2;
+    let what = format!("{name} {label} {what}");
+    warned.retain(|known| known.resets > now);
+    let close = |at: SystemTime| at.duration_since(resets).unwrap_or_else(|early| early.duration()) < window;
+    if warned.iter().any(|known| known.what == what && close(known.resets)) {
+        return None;
+    }
+    warned.push(Warned { what, resets });
+    Some(text)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +243,29 @@ fn parse_antigravity(json: &[u8]) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warns_once_until_the_limit_starts_over() {
+        let now = SystemTime::UNIX_EPOCH + WEEK * 100;
+        let limit = |used, left: Duration| {
+            let (resets, window) = (Some(now + left), Some(FIVE_HOURS));
+            Limit { label: "5 hours".into(), used, resets, window }
+        };
+        let hour = Duration::from_secs(3600);
+        let mut warned = Vec::new();
+        assert_eq!(warning("Claude", &limit(40.0, hour), &mut warned, now), None);
+        // Half of it in the first hour.
+        let text = warning("Claude", &limit(60.0, hour * 4), &mut warned, now).unwrap();
+        assert!(text.starts_with("At this pace your Claude limit for 5 hours"), "{text}");
+        let text = warning("Claude", &limit(81.0, hour * 4), &mut warned, now).unwrap();
+        assert!(text.starts_with("81% of your Claude limit for 5 hours is used."), "{text}");
+        assert_eq!(warning("Claude", &limit(95.0, hour * 4 + hour / 60), &mut warned, now), None);
+        assert!(warning("Gemini", &limit(95.0, hour * 4), &mut warned, now).is_some());
+        let later = now + hour * 5;
+        let next = Limit { resets: Some(later + hour * 4), ..limit(85.0, hour) };
+        assert!(warning("Claude", &next, &mut warned, later).is_some());
+        assert_eq!(warned.len(), 1);
+    }
 
     #[test]
     fn reads_claude_limits_including_scoped_ones() {

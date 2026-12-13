@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 
 use super::tools::{cut, describe, output};
 use super::{
-    Answer, Ask, Choice, Engine, Event, Message, Mode, Outbox, PermissionOption, Provider, Question, Request,
-    SlashCommand, Start, read_image, text,
+    Answer, Ask, Choice, Diff, Engine, Event, Extent, Message, Mode, Outbox, PermissionOption, Provider, Question,
+    Request, SlashCommand, Start, read_image, text,
 };
 use crate::launch::{Kind, new_uuid};
 use crate::models::{Effort, Model};
 use crate::usage::{FIVE_HOURS, Limit, WEEK};
-use crate::{claude, ollama, process};
+use crate::{changes, claude, ollama, process};
 
 pub struct Claude {
     child: Child,
@@ -383,13 +383,39 @@ pub(super) fn content(record: &Value, steps_only: bool) -> Vec<Event> {
             "tool_result" => events.push(Event::ToolDone {
                 id: text(block, "tool_use_id").to_owned(),
                 output: cut(&output(&block["content"])),
-                diff: None,
+                diff: written(record),
                 failed: block["is_error"].as_bool().unwrap_or_default(),
             }),
             _ => {}
         }
     }
     events
+}
+
+/// What an edit did to its file. The stream and the saved transcripts name this field differently.
+fn written(record: &Value) -> Option<Diff> {
+    let blocks = record["message"]["content"].as_array()?;
+    if blocks.len() != 1 {
+        return None;
+    }
+    let result = record.get("tool_use_result").or_else(|| record.get("toolUseResult"))?;
+    let path = result["filePath"].as_str()?.to_owned();
+    let before = result["originalFile"].as_str();
+    if let Some(new) = result["content"].as_str() {
+        // Claude Code says whether there was a file. Without that, it stays unknown.
+        return match text(result, "type") {
+            "create" => Some(changes::of_file(path, None, new)),
+            "update" => before.map(|old| changes::of_file(path, Some(old), new)),
+            _ => None,
+        };
+    }
+    let (old, new) = (result["oldString"].as_str()?, result["newString"].as_str()?);
+    let before = before.filter(|before| !old.is_empty() && before.contains(old))?;
+    let everywhere = result["replaceAll"].as_bool().unwrap_or_default();
+    let after = if everywhere { before.replace(old, new) } else { before.replacen(old, new, 1) };
+    let diff = changes::of_file(path, Some(before), &after);
+    // The piece itself is better than lines that are too long to keep.
+    (diff.extent != Extent::Unknown).then_some(diff)
 }
 
 #[cfg(test)]
@@ -419,6 +445,25 @@ mod tests {
             [Event::Text("Hel".into()), Event::Text("lo".into())]
         );
         assert_eq!(events(&[whole]), [Event::Text("Hello".into()), Event::TextEnd]);
+    }
+
+    #[test]
+    fn results_say_what_was_in_a_file_before() {
+        let record = |result: Value| {
+            let blocks = json!([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]);
+            json!({"type": "user", "message": {"content": blocks}, "tool_use_result": result})
+        };
+        let write = |kind: &str, before: Value| json!({"type": kind, "filePath": "a", "content": "new\n", "originalFile": before});
+        let created = written(&record(write("create", Value::Null))).unwrap();
+        assert_eq!((created.extent, created.new.as_str()), (Extent::Created, "new\n"));
+        let replaced = written(&record(write("update", json!("old\n")))).unwrap();
+        assert_eq!((replaced.extent, replaced.old.as_str()), (Extent::Lines, "old\n"));
+        let edit =
+            json!({"filePath": "a", "oldString": "b", "newString": "", "originalFile": "a\nb\n", "replaceAll": false});
+        let edit = written(&record(edit)).unwrap();
+        assert_eq!((edit.old.as_str(), edit.new.as_str()), ("a\nb\n", "a\n\n"));
+        // Without the original, the piece from the call is kept.
+        assert_eq!(written(&record(json!({"filePath": "a", "oldString": "b", "newString": "c"}))), None);
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod composer;
 mod diff;
 mod picker;
 mod requests;
+mod review;
 mod thumbs;
 mod transcript;
 
@@ -11,15 +12,18 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use egui::{
-    Align, Align2, FontId, Frame, Layout, Panel, Popup, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, FontId, Frame, Key, Layout, Modifiers, Panel, Popup, Rect, RichText, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
-use llmdesk_core::chat::{Conversation, State};
+use llmdesk_core::chat::{Conversation, Message, State};
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::paths;
+use llmdesk_core::store::Prompt;
 use llmdesk_rich::bold;
 
 use crate::app::{Action, Naming, Place};
 use crate::icons;
+use crate::layout::PaneId;
 use crate::library::age;
 use crate::models::{FileIndex, Models};
 use crate::setup;
@@ -27,7 +31,7 @@ use crate::theme::{Motion, Theme};
 use crate::widgets::{dim, elided, icon_button, kind_icon, line, menu_item, menu_width, ring, symbol, tokens};
 
 pub use composer::find_files;
-pub use picker::choose;
+pub use picker::{choose, mode_chip, model_chip};
 pub use thumbs::Thumbs;
 
 /// What the view needs besides the conversation.
@@ -44,8 +48,12 @@ pub struct Env<'a> {
     pub focused: bool,
     /// A dialog is open in front.
     pub covered: bool,
-    /// A line with its name and buttons. A single conversation has them beside the tabs.
-    pub has_header: bool,
+    /// Beside other panes it has a line with its name and buttons, which can close this pane. A single
+    /// conversation has them beside the tabs.
+    pub beside: Option<PaneId>,
+    /// What is being done with its copy of the project right now.
+    pub busy: Option<&'static str>,
+    pub prompts: &'a [Prompt],
     /// Offered for new conversations.
     pub folders: &'a [PathBuf],
     /// Recent work, offered under an empty conversation.
@@ -67,6 +75,9 @@ pub struct ChatView {
     transcript: transcript::Transcript,
     composer: composer::Composer,
     requests: requests::Requests,
+    review: review::Review,
+    /// What the user searched for. Shown once the conversation is there.
+    wanted: Option<String>,
 }
 
 impl ChatView {
@@ -78,6 +89,26 @@ impl ChatView {
         self.composer.attach(file);
     }
 
+    /// Adds to what is being written.
+    pub fn add(&mut self, text: &str) {
+        self.composer.add(text);
+    }
+
+    /// Puts a message back that could not be sent.
+    pub fn take_back(&mut self, message: Message) {
+        self.composer.set(message.text);
+        message.files.into_iter().for_each(|file| self.composer.attach(file));
+    }
+
+    /// Goes to the last place where somebody said this.
+    pub fn find(&mut self, words: String) {
+        (self.wanted, self.review.shown) = (Some(words), false);
+    }
+
+    pub fn files_changed(&mut self) {
+        self.review.outdated();
+    }
+
     pub fn show(&mut self, ui: &mut Ui, chat: &mut Conversation, env: &mut Env<'_>) -> Vec<Action> {
         if !chat.commands.is_empty() {
             let known = env.models.commands.entry(chat.meta.choice.provider).or_default();
@@ -85,10 +116,15 @@ impl ChatView {
                 known.clone_from(&chat.commands);
             }
         }
+        let mut actions = if env.beside.is_some() { header(ui, chat, env) } else { Vec::new() };
         if chat.items.is_empty() {
-            return self.empty(ui, chat, env);
+            actions.extend(self.empty(ui, chat, env));
+            return actions;
         }
-        let mut actions = if env.has_header { header(ui, chat, env) } else { Vec::new() };
+        self.review.update(ui.ctx(), chat, &mut actions);
+        if let Some(words) = self.wanted.take() {
+            self.transcript.find(&chat.items, &words);
+        }
         let width = (ui.available_width() - 36.0).clamp(120.0, 808.0);
         let before = chat.items.len();
         let bottom = Panel::bottom(ui.scope_id().with("composer")).frame(Frame::NONE).show_separator_line(false);
@@ -106,6 +142,7 @@ impl ChatView {
                 });
             }
             self.requests.show(&mut inside, chat, env);
+            self.strips(&mut inside, chat, env, &mut actions);
             actions.extend(self.composer.show(&mut inside, chat, env));
             let end = pos2(area.right(), inside.min_rect().bottom() + 12.0);
             ui.allocate_rect(Rect::from_min_max(area.min, end), Sense::hover());
@@ -114,11 +151,66 @@ impl ChatView {
             // The user's own message should be in view.
             self.transcript.show_end();
         }
+        if self.review.shown {
+            if !env.covered && env.focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.review.shown = false;
+            }
+            actions.extend(self.review.show(ui, chat, width.min(760.0), env.theme));
+            return actions;
+        }
         actions.extend(self.transcript.show(ui, chat, env));
         if let Some(text) = self.transcript.quoted.take() {
             self.composer.quote(&text);
         }
         actions
+    }
+
+    /// Lines above the message box: the copy this works in, and changed files to look at.
+    fn strips(&mut self, ui: &mut Ui, chat: &mut Conversation, env: &Env<'_>, actions: &mut Vec<Action>) {
+        let theme = env.theme;
+        let idle = chat.state() == State::Idle;
+        if let Some(copy) = &chat.meta.copy {
+            let id = || chat.meta.id.clone();
+            strip(ui, "copy", icons::MERGE, theme, |ui| {
+                if let Some(busy) = env.busy {
+                    ui.label(dim(busy, theme));
+                    return;
+                }
+                ui.add_enabled_ui(idle, |ui| {
+                    let more = icon_button(ui, icons::MORE, "More about this copy", theme);
+                    Popup::menu(&more).show(|ui| {
+                        menu_width(ui);
+                        if menu_item(ui, icons::FOLDER_OPEN, "Open its folder", theme) {
+                            actions.push(Action::OpenPath(copy.root.clone()));
+                        }
+                        if menu_item(ui, icons::DELETE, "Leave and remove it…", theme) {
+                            actions.push(Action::RemoveCopy(id()));
+                        }
+                    });
+                    let hint = "Commits the work here and merges it into the branch that is open in your project.";
+                    let name = if ui.available_width() > 400.0 { "Merge into the project" } else { "Merge" };
+                    if ui.button(name).on_hover_text(hint).clicked() {
+                        actions.push(Action::MergeCopy(id()));
+                    }
+                });
+                let text = format!("In a copy of {}", paths::short_name(&copy.origin));
+                label(ui, &text, theme).on_hover_text(format!("Branch {}\n{}", copy.branch, copy.root.display()));
+            });
+        }
+        if idle && !self.review.shown && !self.review.is_empty() {
+            let (text, (added, removed)) = self.review.summary();
+            strip(ui, "changes", icons::EDIT, theme, |ui| {
+                if ui.button("Keep all").on_hover_text("Nothing changes. They are no longer listed here.").clicked() {
+                    self.review.keep_all(chat);
+                }
+                if ui.button(RichText::new("Review").color(theme.accent)).clicked() {
+                    self.review.shown = true;
+                }
+                ui.label(RichText::new(format!("−{removed}")).size(12.5).color(theme.danger));
+                ui.label(RichText::new(format!("+{added}")).size(12.5).color(theme.good));
+                label(ui, &text, theme);
+            });
+        }
     }
 
     /// A new conversation: the message box in the middle, and a way back to recent work.
@@ -149,6 +241,26 @@ impl ChatView {
     }
 }
 
+/// One line above the message box. `add` fills it from the right.
+fn strip(ui: &mut Ui, salt: &str, which: &str, theme: &Theme, add: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let rect = rect.with_max_y(rect.bottom() - 4.0);
+    ui.painter().rect_filled(rect, 10.0, theme.highlight(0.6));
+    symbol(ui.painter(), pos2(rect.left() + 18.0, rect.center().y), which, 13.0, theme.dim);
+    let inner = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 3.0), rect.max - vec2(8.0, 3.0));
+    let builder = UiBuilder::new().id_salt(salt).max_rect(inner).layout(Layout::right_to_left(Align::Center));
+    let mut ui = ui.new_child(builder);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    add(&mut ui);
+}
+
+/// Text in the room that is left of a strip, which it fills from the left.
+fn label(ui: &mut Ui, text: &str, theme: &Theme) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    line(ui.painter(), rect.left_center(), text, 13.0, theme.text, rect.width());
+    response
+}
+
 fn recent_row(ui: &mut Ui, recent: &Recent, theme: &Theme) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     if response.hovered() || response.has_focus() {
@@ -173,12 +285,19 @@ fn header(ui: &mut Ui, chat: &Conversation, env: &Env<'_>) -> Vec<Action> {
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme.line.gamma_multiply(0.7)));
     let builder = UiBuilder::new().id_salt("header").layout(Layout::right_to_left(Align::Center));
     let mut bar = ui.new_child(builder.max_rect(rect.shrink2(vec2(14.0, 4.0))));
-    controls(&mut bar, chat, theme, &mut actions);
+    if let Some(pane) = env.beside
+        && icon_button(&mut bar, icons::CLOSE, "Close (Ctrl+W)", theme).clicked()
+    {
+        actions.push(Action::ClosePane(pane));
+    }
+    if !chat.items.is_empty() {
+        controls(&mut bar, chat, theme, &mut actions);
+    }
 
     let space = bar.available_rect_before_wrap();
     let (painter, center) = (ui.painter(), rect.center().y);
     symbol(painter, pos2(space.left() + 7.0, center), icons::FOLDER, 13.0, theme.dim);
-    let place = paths::short_name(&chat.meta.cwd);
+    let place = paths::short_name(chat.meta.project());
     let end = line(painter, pos2(space.left() + 21.0, center), &place, 13.0, theme.dim, space.width() * 0.35);
     symbol(painter, pos2(end + 11.0, center), icons::CHEVRON_RIGHT, 8.0, theme.dim);
     line(painter, pos2(end + 21.0, center), env.title, 13.5, theme.text, space.right() - end - 26.0);

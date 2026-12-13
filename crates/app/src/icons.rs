@@ -4,6 +4,7 @@
 pub const ADD: &str = "\u{e710}";
 pub const ARCHIVE: &str = "\u{e7b8}";
 pub const ATTACH: &str = "\u{e723}";
+pub const BACK: &str = "\u{e72b}";
 pub const BOLT: &str = "\u{e945}";
 pub const BULB: &str = "\u{ea80}";
 pub const CHAT: &str = "\u{e8bd}";
@@ -13,6 +14,7 @@ pub const CHEVRON_RIGHT: &str = "\u{e76c}";
 pub const CHIP: &str = "\u{e950}";
 pub const CLOSE: &str = "\u{e711}";
 pub const COPY: &str = "\u{e8c8}";
+pub const CLOCK: &str = "\u{e823}";
 pub const CUT: &str = "\u{e8c6}";
 pub const DELETE: &str = "\u{e74d}";
 pub const DOCUMENT: &str = "\u{e8a5}";

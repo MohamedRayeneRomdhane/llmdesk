@@ -1,5 +1,6 @@
 //! Where the user writes: text, files, commands, and who should answer.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -9,11 +10,12 @@ use egui::{
     Align, Align2, ColorImage, Event, FontId, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, Rect,
     RectAlign, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
-use llmdesk_core::chat::{Conversation, Item, Message, Provider, State};
-use llmdesk_core::paths;
+use llmdesk_core::chat::{Choice, Conversation, Item, Message, Provider, State};
+use llmdesk_core::store::{Prompt, blank};
+use llmdesk_core::{copies, paths};
 
 use super::{Env, picker};
-use crate::app::Action;
+use crate::app::{Action, Naming};
 use crate::menus::text_menu;
 use crate::widgets::{chip, elided, icon_button, icon_button_at, line, menu_item, symbol};
 use crate::{file_icons, icons};
@@ -27,20 +29,29 @@ pub struct Composer {
     /// Suggestions were closed with Escape for this text.
     dismissed: Option<String>,
     cursor_to_end: bool,
+    /// A part of the text to select, in bytes.
+    select: Option<Range<usize>>,
+    /// The text comes from a saved prompt, so its blanks are there to be filled in.
+    from_prompt: bool,
+    /// Others that get the first message too.
+    others: Vec<Choice>,
+    /// Begin in a copy of the project.
+    separate: bool,
     /// Pasted pictures on their way to a file.
     pasting: Vec<Receiver<PathBuf>>,
 }
 
 /// Something to insert while typing.
 enum Suggestions {
-    Commands(Vec<(String, String)>),
+    /// Name and description. The first ones, as many as given, are the user's own prompts.
+    Commands(Vec<(String, String)>, usize),
     Files(Arc<Vec<String>>, Vec<usize>),
 }
 
 impl Suggestions {
     fn len(&self) -> usize {
         match self {
-            Self::Commands(list) => list.len(),
+            Self::Commands(list, _) => list.len(),
             Self::Files(_, list) => list.len(),
         }
     }
@@ -48,7 +59,9 @@ impl Suggestions {
     /// Name, detail and symbol. Files have their own icons.
     fn row(&self, index: usize) -> (&str, &str, Option<&'static str>) {
         match self {
-            Self::Commands(list) => (&list[index].0, &list[index].1, Some(icons::BOLT)),
+            Self::Commands(list, own) => {
+                (&list[index].0, &list[index].1, Some(if index < *own { icons::QUOTE } else { icons::BOLT }))
+            }
             Self::Files(files, list) => {
                 let path = &files[list[index]];
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -62,6 +75,11 @@ impl Composer {
     pub fn set(&mut self, text: String) {
         self.text = text;
         self.cursor_to_end = true;
+    }
+
+    pub fn add(&mut self, text: &str) {
+        let before = if self.text.trim().is_empty() { String::new() } else { format!("{}\n\n", self.text.trim_end()) };
+        self.set(before + text);
     }
 
     /// Puts a part of the conversation above what is being written.
@@ -88,13 +106,20 @@ impl Composer {
         if let Some(query) = self.text.strip_prefix('/')
             && !query.contains(char::is_whitespace)
         {
-            let known = env.models.commands.get(&chat.meta.choice.provider)?;
             let query = query.to_lowercase();
-            let fits = known.iter().filter(|command| command.name.to_lowercase().contains(&query));
-            let mut list: Vec<_> = fits.collect();
-            list.sort_by_key(|command| !command.name.to_lowercase().starts_with(&query));
-            let list = list.into_iter().take(8).map(|command| (command.name.clone(), command.description.clone()));
-            return Some(Suggestions::Commands(list.collect())).filter(|list| list.len() > 0);
+            let best = |names: Vec<(&String, &String)>, most: usize| {
+                let mut list: Vec<_> =
+                    names.into_iter().filter(|(name, _)| name.to_lowercase().contains(&query)).collect();
+                list.sort_by_key(|(name, _)| !name.to_lowercase().starts_with(&query));
+                let short = |text: &str| text.split_whitespace().take(30).collect::<Vec<_>>().join(" ");
+                list.into_iter().take(most).map(|(name, about)| (name.clone(), short(about))).collect::<Vec<_>>()
+            };
+            let mut list = best(env.prompts.iter().map(|prompt| (&prompt.name, &prompt.text)).collect(), 6);
+            let own = list.len();
+            let known = env.models.commands.get(&chat.meta.choice.provider).into_iter().flatten();
+            let known = known.map(|command| (&command.name, &command.description)).collect();
+            list.extend(best(known, 9 - own));
+            return Some(Suggestions::Commands(list, own)).filter(|list| list.len() > 0);
         }
         let word = self.text.rsplit(char::is_whitespace).next()?;
         let query = word.strip_prefix('@')?.to_lowercase();
@@ -103,9 +128,16 @@ impl Composer {
         (!found.is_empty()).then_some(Suggestions::Files(files, found))
     }
 
-    fn accept(&mut self, suggestions: &Suggestions, index: usize, cwd: &Path) {
+    fn accept(&mut self, suggestions: &Suggestions, index: usize, cwd: &Path, prompts: &[Prompt]) {
         match suggestions {
-            Suggestions::Commands(list) => self.set(format!("/{} ", list[index].0)),
+            Suggestions::Commands(list, own) if index < *own => {
+                if let Some(prompt) = prompts.iter().find(|prompt| prompt.name == list[index].0) {
+                    self.set(prompt.text.clone());
+                    self.select = blank(&self.text, 0);
+                    self.from_prompt = self.select.is_some();
+                }
+            }
+            Suggestions::Commands(list, _) => self.set(format!("/{} ", list[index].0)),
             Suggestions::Files(files, list) => {
                 let path = &files[list[index]];
                 let start = self.text.rfind('@').unwrap_or(self.text.len());
@@ -117,10 +149,29 @@ impl Composer {
     }
 
     /// Handles keys before the text field sees them. Returns whether to send.
-    fn keys(&mut self, ui: &Ui, suggestions: Option<&Suggestions>, chat: &mut Conversation) -> bool {
+    fn keys(
+        &mut self,
+        ui: &Ui,
+        suggestions: Option<&Suggestions>,
+        chat: &mut Conversation,
+        prompts: &[Prompt],
+    ) -> bool {
         let pressed = |key: Key| ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(Modifiers::NONE, key));
         let Some(list) = suggestions else {
             self.selected = 0;
+            if self.from_prompt {
+                // Tab goes from blank to blank, and so does Enter while some are left.
+                let (first, tab) = (blank(&self.text, 0), pressed(Key::Tab));
+                self.from_prompt = first.is_some();
+                if let Some(first) = first
+                    && (tab || pressed(Key::Enter))
+                {
+                    self.select = Some(first);
+                    // A second Enter in a row means that the braces belong there.
+                    self.from_prompt = tab;
+                    return false;
+                }
+            }
             if chat.state() != State::Idle && pressed(Key::Escape) {
                 chat.interrupt();
             }
@@ -145,10 +196,12 @@ impl Composer {
             self.dismissed = Some(self.text.clone());
         } else if pressed(Key::Tab) || pressed(Key::Enter) {
             // A command written out in full is sent, not completed.
-            if matches!(list, Suggestions::Commands(list) if self.text[1..] == list[self.selected].0) {
+            if matches!(list, Suggestions::Commands(list, own)
+                if self.selected >= *own && self.text[1..] == list[self.selected].0)
+            {
                 return true;
             }
-            self.accept(list, self.selected, &chat.meta.cwd);
+            self.accept(list, self.selected, &chat.meta.cwd, prompts);
         }
         false
     }
@@ -164,7 +217,7 @@ impl Composer {
         self.collect_pictures();
 
         let suggestions = if has_focus { self.suggestions(chat, env, ui) } else { None };
-        let mut send = has_focus && self.keys(ui, suggestions.as_ref(), chat);
+        let mut send = has_focus && self.keys(ui, suggestions.as_ref(), chat, env.prompts);
         let working = chat.state() != State::Idle;
 
         self.queue(ui, chat, env);
@@ -186,19 +239,29 @@ impl Composer {
                 }
                 // Beside another pane there is only room for symbols.
                 let (tight, very_tight) = (ui.available_width() < 400.0, ui.available_width() < 300.0);
-                folder_chip(ui, chat, very_tight, env, &mut actions);
+                let fresh = chat.items.is_empty();
+                folder_chip(ui, chat, very_tight, &mut self.separate, env, &mut actions);
                 let mut choice = chat.meta.choice.clone();
                 // Without tools a model can do nothing that needs a permission.
-                if choice.provider != Provider::Local || choice.tools_context.is_some() {
+                let only_read = !self.others.is_empty() && !self.separate;
+                if only_read {
+                    let hint = "Several at once only read and answer, so that they do not write over each other. Choose \
+                                “Work in a copy” in the folder menu to let each change files.";
+                    let label = if tight { "" } else { "Read only" };
+                    chip(ui, icons::EYE, label, theme.dim, theme).on_hover_text(hint);
+                } else if choice.provider != Provider::Local || choice.tools_context.is_some() {
                     picker::mode_chip(ui, &mut choice, tight, theme);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let stop = working && self.is_empty();
-                    if round_button(ui, stop, working || !self.is_empty(), env) {
+                    if env.busy.is_some() {
+                        ui.add(egui::Spinner::new().size(18.0).color(theme.dim)).on_hover_text("Preparing the copy");
+                    } else if round_button(ui, stop, working || !self.is_empty(), env) {
                         if stop { chat.interrupt() } else { send = true }
                     }
                     ui.add_space(2.0);
-                    picker::model_chip(ui, &mut choice, env.models, env.focused && !env.covered, theme);
+                    let others = fresh.then_some(&mut self.others);
+                    picker::model_chip(ui, &mut choice, others, env.models, env.focused && !env.covered, theme);
                 });
                 if choice != chat.meta.choice {
                     chat.meta.choice = choice.clone();
@@ -209,20 +272,27 @@ impl Composer {
         if let Some(list) = &suggestions
             && let Some(chosen) = self.popup(ui, framed.response.rect, list, env)
         {
-            self.accept(list, chosen, &chat.meta.cwd);
+            self.accept(list, chosen, &chat.meta.cwd, env.prompts);
         }
-        if send && !self.is_empty() {
+        if send && !self.is_empty() && env.busy.is_none() {
             self.send(chat, &mut actions);
         }
         actions
     }
 
     fn send(&mut self, chat: &mut Conversation, actions: &mut Vec<Action>) {
-        if chat.meta.choice.provider == Provider::Local && chat.meta.choice.model.is_none() {
+        let mut asked = std::iter::once(&chat.meta.choice).chain(&self.others);
+        if asked.any(|choice| choice.provider == Provider::Local && choice.model.is_none()) {
             return actions.push(Action::Notify("Choose a local model first.".into()));
         }
         let text = std::mem::take(&mut self.text).trim().to_owned();
         let message = Message { text, files: std::mem::take(&mut self.files) };
+        self.from_prompt = false;
+        if chat.items.is_empty() && (self.separate || !self.others.is_empty()) {
+            let others = std::mem::take(&mut self.others);
+            let separate = std::mem::take(&mut self.separate);
+            return actions.push(Action::Begin { id: chat.meta.id.clone(), message, others, separate });
+        }
         if chat.will_fork() && chat.state() == State::Idle {
             actions.push(Action::SendCopy(chat.meta.id.clone(), message));
         } else {
@@ -245,6 +315,8 @@ impl Composer {
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 5)))
                 .desired_width(f32::INFINITY)
                 .desired_rows(1)
+                // Tab goes to the next blank instead of the next button.
+                .lock_focus(self.from_prompt)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
             let mut output = edit.show(ui);
             text_menu(&output.response, &self.text, env.theme, |ui| {
@@ -252,10 +324,15 @@ impl Composer {
                 if menu_item(ui, icons::ATTACH, "Add files…", env.theme) {
                     actions.push(Action::AttachFiles(chat.meta.id.clone()));
                 }
+                if !self.text.trim().is_empty() && menu_item(ui, icons::QUOTE, "Save as a prompt…", env.theme) {
+                    actions.push(Action::Name(Naming::Prompt(self.text.trim().to_owned())));
+                }
             });
-            if std::mem::take(&mut self.cursor_to_end) {
-                let end = CCursor::new(self.text.chars().count());
-                output.state.cursor.set_char_range(Some(CCursorRange::one(end)));
+            let at = |byte: usize| CCursor::new(self.text[..byte].chars().count());
+            let blank = self.select.take().map(|part| CCursorRange::two(at(part.start), at(part.end)));
+            let end = std::mem::take(&mut self.cursor_to_end).then(|| CCursorRange::one(at(self.text.len())));
+            if let Some(range) = blank.or(end) {
+                output.state.cursor.set_char_range(Some(range));
                 output.state.store(ui.ctx(), id);
                 ui.ctx().request_repaint();
             }
@@ -430,11 +507,20 @@ fn round_button(ui: &mut Ui, stop: bool, enabled: bool, env: &Env<'_>) -> bool {
 }
 
 /// The folder the assistant works in. It is fixed with the first message.
-fn folder_chip(ui: &mut Ui, chat: &mut Conversation, tight: bool, env: &Env<'_>, actions: &mut Vec<Action>) {
+fn folder_chip(
+    ui: &mut Ui,
+    chat: &mut Conversation,
+    tight: bool,
+    separate: &mut bool,
+    env: &Env<'_>,
+    actions: &mut Vec<Action>,
+) {
     let theme = env.theme;
     let full = chat.meta.cwd.display().to_string();
-    let name = if tight { String::new() } else { paths::short_name(&chat.meta.cwd) };
-    let button = chip(ui, icons::FOLDER, &name, theme.dim, theme);
+    let name = if tight { String::new() } else { paths::short_name(chat.meta.project()) };
+    let in_copy = *separate || chat.meta.copy.is_some();
+    let (which, color) = if in_copy { (icons::MERGE, theme.accent) } else { (icons::FOLDER, theme.dim) };
+    let button = chip(ui, which, &name, color, theme);
     if !chat.items.is_empty() {
         let hint = "The folder it works in. Start a new conversation to use another one.";
         if button.on_hover_text(format!("{full}\n{hint}")).clicked() {
@@ -442,7 +528,7 @@ fn folder_chip(ui: &mut Ui, chat: &mut Conversation, tight: bool, env: &Env<'_>,
         }
         return;
     }
-    let button = button.on_hover_text(full);
+    let button = button.on_hover_text(if in_copy { format!("A copy of {full}") } else { full });
     let below = [RectAlign::TOP_START];
     Popup::menu(&button).align(RectAlign::BOTTOM_START).align_alternatives(&below).show(|ui| {
         ui.set_width(300.0);
@@ -459,12 +545,22 @@ fn folder_chip(ui: &mut Ui, chat: &mut Conversation, tight: bool, env: &Env<'_>,
             ui.painter().text(at, Align2::LEFT_CENTER, paths::short_name(folder), font, theme.text);
             if response.on_hover_text(folder.display().to_string()).clicked() {
                 chat.meta.cwd.clone_from(folder);
+                *separate = false;
                 ui.close();
             }
         }
         ui.separator();
         if menu_item(ui, icons::FOLDER_OPEN, "Choose another folder…", theme) {
+            *separate = false;
             actions.push(Action::PickFolder(chat.meta.id.clone()));
+        }
+        if copies::is_possible(&chat.meta.cwd) {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                ui.checkbox(separate, "Work in a copy of the project")
+                    .on_hover_text("Uses a Git worktree, so your own files stay as they are until you merge.");
+            });
         }
     });
 }
@@ -512,8 +608,18 @@ mod tests {
     fn accepting_a_file_replaces_the_typed_part() {
         let mut composer = Composer { text: "look at @ap".into(), ..Composer::default() };
         let list = Suggestions::Files(Arc::new(vec!["src/app.rs".into()]), vec![0]);
-        composer.accept(&list, 0, Path::new("root"));
+        composer.accept(&list, 0, Path::new("root"), &[]);
         assert_eq!(composer.text, "look at `src/app.rs` ");
         assert_eq!(composer.files, [Path::new("root").join("src/app.rs")]);
+    }
+
+    #[test]
+    fn accepting_a_prompt_selects_its_first_blank() {
+        let mut composer = Composer { text: "/rev".into(), ..Composer::default() };
+        let prompts = [Prompt { name: "review".into(), text: "Review {{file}} for {{what}}.".into() }];
+        let list = Suggestions::Commands(vec![("review".into(), String::new())], 1);
+        composer.accept(&list, 0, Path::new("root"), &prompts);
+        assert_eq!(composer.text, prompts[0].text);
+        assert_eq!((composer.select, composer.from_prompt), (Some(7..15), true));
     }
 }

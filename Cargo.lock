@@ -1292,6 +1292,7 @@ name = "llmdesk-core"
 version = "0.3.1"
 dependencies = [
  "getrandom",
+ "memchr",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

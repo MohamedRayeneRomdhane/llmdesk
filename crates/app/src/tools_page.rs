@@ -15,6 +15,7 @@ use crate::app::Action;
 use crate::chat::choose;
 use crate::icons;
 use crate::menus::text_menu;
+use crate::own_tools::{Own, OwnTools};
 use crate::theme::Theme;
 use crate::widgets::{
     card, chip, dim, icon_button, kind_icon, line, menu_danger, menu_item, menu_width, page, primary_button, submenu,
@@ -27,11 +28,14 @@ enum Tab {
     Skills,
     Servers,
     Agents,
+    Prompts,
+    Tasks,
 }
 
 #[derive(Default)]
 pub struct ToolsPage {
     tab: Tab,
+    own: OwnTools,
     /// Picked here. Otherwise it is the folder of the current conversation.
     project: Option<PathBuf>,
     query: String,
@@ -76,7 +80,18 @@ impl ToolsPage {
         self.read_for = None;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, current: &Path, folders: &[PathBuf], theme: &Theme) -> Vec<Action> {
+    pub fn show_tasks(&mut self) {
+        self.tab = Tab::Tasks;
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        current: &Path,
+        folders: &[PathBuf],
+        mut own: Own<'_>,
+        theme: &Theme,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         let project = self.project.clone().unwrap_or_else(|| current.to_owned());
         self.receive(ui.ctx());
@@ -91,20 +106,27 @@ impl ToolsPage {
                 }
             });
         }
-        let about = "Claude Code, Antigravity and local models with tools can use these.";
+        let about = "What your assistants can use, and what you set up for yourself.";
         page(ui, "Tools", about, theme, 860.0, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for (tab, label) in
-                    [(Tab::Skills, "Skills"), (Tab::Servers, "MCP servers"), (Tab::Agents, "Agent definitions")]
-                {
+                for (tab, label) in [
+                    (Tab::Skills, "Skills"),
+                    (Tab::Servers, "MCP servers"),
+                    (Tab::Agents, "Agent definitions"),
+                    (Tab::Prompts, "Prompts"),
+                    (Tab::Tasks, "Scheduled tasks"),
+                ] {
                     if choose(ui, label, self.tab == tab, theme) {
                         self.tab = tab;
                         self.problem = None;
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.project_chip(ui, &project, folders, theme);
+                    // The other two do not belong to a project.
+                    if !matches!(self.tab, Tab::Prompts | Tab::Tasks) {
+                        self.project_chip(ui, &project, folders, theme);
+                    }
                 });
             });
             ui.add_space(8.0);
@@ -115,6 +137,8 @@ impl ToolsPage {
                 Tab::Skills => self.definitions(ui, What::Skill, &project, theme, &mut actions),
                 Tab::Agents => self.definitions(ui, What::Agent, &project, theme, &mut actions),
                 Tab::Servers => self.servers(ui, &project, theme, &mut actions),
+                Tab::Prompts => actions.extend(self.own.prompts(ui, &mut own, theme)),
+                Tab::Tasks => actions.extend(self.own.tasks(ui, &mut own, (&project, folders), theme)),
             }
         });
         actions

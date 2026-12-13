@@ -16,11 +16,12 @@ use crate::chats::Slot;
 use crate::command::Outcome;
 use crate::layout::{self, PaneId};
 use crate::menus::text_menu;
+use crate::own_tools::Own;
 use crate::pane::{ChatPane, Pane, Terminal};
 use crate::status::Badge;
 use crate::theme::Theme;
 use crate::tree::DraggedFile;
-use crate::widgets::{menu_item, menu_width, primary_button};
+use crate::widgets::{icon_button_at, menu_item, menu_width, primary_button};
 use crate::{activity, board, chat, icons, rail, settings_page, sidebar, tabs};
 
 const ACTIVITY: f32 = 320.0;
@@ -148,6 +149,7 @@ impl App {
             waiting,
             ready,
             jobs: self.models.jobs.len(),
+            update: self.settings.newer_version.is_some(),
             meters: &self.meters,
         };
         rail::show(ui, &content, &mut self.usage_box, self.theme)
@@ -158,8 +160,10 @@ impl App {
             Page::Board => board::show(ui, &self.cards(), self.places(), self.theme),
             Page::Office => self.office(ui),
             Page::Tools => {
-                let folder = self.current_folder();
-                self.tools_page.show(ui, &folder, &self.lists.folders, self.theme)
+                let (folder, choice) = (self.current_project(), self.task_choice());
+                let (prompts, tasks, models) = (&mut self.prompts, &mut self.tasks, &mut self.models);
+                let own = Own { prompts, tasks, models, choice: &choice };
+                self.tools_page.show(ui, &folder, &self.lists.folders, own, self.theme)
             }
             Page::Models => self.models_page.show(ui, &mut self.models, self.theme),
             Page::Settings => {
@@ -234,11 +238,21 @@ impl App {
             match &mut pane {
                 Pane::Chat(chat) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.surface);
-                    actions.extend(self.conversation(&mut ui, chat, (focused, covered, split)));
+                    actions.extend(self.conversation(&mut ui, chat, (focused, covered, split.then_some(id))));
                 }
                 Pane::Terminal(terminal) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.terminal.background);
                     self.terminal(&mut ui, rect, (id, terminal), focused, covered, &mut actions);
+                    // A conversation and a file have this in their own line.
+                    if split && ui.rect_contains_pointer(rect) {
+                        let button = Rect::from_min_size(rect.right_top() + vec2(-40.0, 5.0), vec2(24.0, 24.0));
+                        ui.painter().rect_filled(button, 6.0, self.theme.raised);
+                        let hint = "Close (Ctrl+Shift+W)";
+                        let key = Id::unique(("close", id));
+                        if icon_button_at(&ui, button, key, icons::CLOSE, hint, self.theme).clicked() {
+                            actions.push(Action::ClosePane(id));
+                        }
+                    }
                 }
                 Pane::File(file) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.surface);
@@ -268,7 +282,7 @@ impl App {
         &mut self,
         ui: &mut Ui,
         pane: &mut ChatPane,
-        (focused, covered, split): (bool, bool, bool),
+        (focused, covered, beside): (bool, bool, Option<PaneId>),
     ) -> Vec<Action> {
         let title = self.title_of(&pane.id);
         if matches!(self.chats.slot(&pane.id, &self.library.sessions), Slot::Unknown) && self.library.loaded {
@@ -287,7 +301,9 @@ impl App {
                     title: &title,
                     focused,
                     covered,
-                    has_header: split,
+                    beside,
+                    busy: self.work.busy(&pane.id),
+                    prompts: &self.prompts,
                     folders: &self.lists.folders,
                     recent: &self.lists.recent,
                     assistants: self.library.loaded.then_some(&self.library.assistants),
@@ -358,6 +374,7 @@ impl App {
 
     fn overlays(&mut self, ctx: &Context) {
         self.follow_theme(ctx);
+        self.search_inside(ctx);
         if let Some(palette) = &mut self.palette {
             match palette.show(ctx, self.theme, self.motion) {
                 Outcome::Open => {}
@@ -371,6 +388,7 @@ impl App {
                     let action = match action {
                         Action::OpenTerminal(launch, _) => Action::OpenTerminal(launch, place),
                         Action::OpenSession(id, _) => Action::OpenSession(id, place),
+                        Action::OpenFound(id, words, _) => Action::OpenFound(id, words, place),
                         Action::BrowseFolder(kind, _) => Action::BrowseFolder(kind, place),
                         other => other,
                     };

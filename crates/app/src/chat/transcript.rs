@@ -17,11 +17,12 @@ use egui::{
 };
 use llmdesk_core::chat::{Author, Conversation, Item, Outcome, State, ToolCall, ToolKind};
 use llmdesk_core::models::display_name;
+use llmdesk_core::search::position;
 use llmdesk_core::{paths, time};
 use llmdesk_rich::{Document, Part, Style, bold, code, icon};
 
 use super::{Env, diff};
-use crate::app::Action;
+use crate::app::{Action, Naming};
 use crate::menus::{part_items, selected_text};
 use crate::theme::Theme;
 use crate::widgets::{
@@ -96,6 +97,9 @@ pub struct Transcript {
     width: f32,
     style: Option<(*const Theme, f32)>,
     jump: Option<Jump>,
+    /// An item to show once its place is known, and to mark for a moment.
+    wanted: Option<usize>,
+    marked: Option<(usize, Instant)>,
     /// What the last click with the right button was on.
     target: Target,
     /// The question whose answer is under the pointer.
@@ -122,6 +126,15 @@ enum Jump {
 impl Transcript {
     pub fn show_end(&mut self) {
         self.jump = Some(Jump::End);
+    }
+
+    /// Shows the last message with these words.
+    pub fn find(&mut self, items: &[Item], words: &str) {
+        self.wanted = items.iter().rposition(|item| match item {
+            Item::User { text, .. } | Item::Reply { text, .. } => position(text, words).is_some(),
+            _ => false,
+        });
+        self.marked = self.wanted.map(|item| (item, Instant::now()));
     }
 
     fn update(&mut self, chat: &Conversation, width: f32, env: &Env<'_>) {
@@ -167,6 +180,13 @@ impl Transcript {
         let working = chat.state() == State::Working;
         let tail = if working { 44.0 } else { 18.0 };
 
+        if let Some(row) = self.wanted.and_then(|item| self.rows.iter().position(|row| row.key().1 == item)) {
+            // Heights above can still be guesses. Going there again corrects that.
+            let measured = self.heights[..row].iter().all(|height| height.measured);
+            self.jump = Some(Jump::To((self.top_of(row) - area.height() * 0.25).max(0.0)));
+            self.wanted = self.wanted.filter(|_| !measured);
+            ui.ctx().request_repaint();
+        }
         let mut scroll = ScrollArea::vertical().id_salt("transcript").auto_shrink([false, false]).stick_to_bottom(true);
         scroll = match self.jump.take() {
             Some(Jump::To(offset)) => scroll.vertical_scroll_offset(offset),
@@ -263,6 +283,16 @@ impl Transcript {
         }
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.add_space(row.space_above());
+        if let Some((_, since)) = self.marked.filter(|(item, _)| *item == row.key().1) {
+            const LONG: Duration = Duration::from_secs(4);
+            let bar =
+                Rect::from_min_max(pos2(at.x - 12.0, at.y + row.space_above()), pos2(at.x - 9.0, row_area.bottom()));
+            ui.painter().rect_filled(bar, 1.5, env.theme.accent);
+            match LONG.checked_sub(since.elapsed()) {
+                Some(left) => ui.ctx().request_repaint_after(left),
+                None => self.marked = None,
+            }
+        }
         if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(row_area) {
             self.target = Target { selected: selected_text(ui.ctx()), ..Target::default() };
         }
@@ -338,6 +368,9 @@ impl Transcript {
             };
             if menu_item(ui, icons::EDIT, "Edit the question and ask again", theme) {
                 again(text);
+            }
+            if matches!(row, Row::User(_)) && menu_item(ui, icons::BOLT, "Save as a prompt…", theme) {
+                actions.push(Action::Name(Naming::Prompt(text.clone())));
             }
         }
         if !matches!(row, Row::User(_)) && menu_item(ui, icons::SPLIT, "Continue from here in a new branch", theme) {

@@ -4,6 +4,7 @@ mod files;
 mod lists;
 mod office;
 mod screen;
+mod work;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,12 +14,16 @@ use std::time::{Duration, Instant, SystemTime};
 use egui::{Color32, Context, Key, KeyboardShortcut, Modifiers, Ui, UserAttentionType, ViewportCommand};
 use llmdesk_core::agents::{Agent, AgentId, Agents, Change, Event, Status};
 use llmdesk_core::chat::{Choice, Message, Provider, State};
+use llmdesk_core::copies::Copy;
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::organize::{Home, Organizer};
-use llmdesk_core::paths;
+use llmdesk_core::schedule::Task;
 use llmdesk_core::skills::{self, Definition};
-use llmdesk_core::store::{Axis, Node, Settings, Space as SavedSpace, Store, Theme as ThemeChoice, Workspace};
+use llmdesk_core::store::{
+    Axis, Node, Prompt as SavedPrompt, Settings, Space as SavedSpace, Store, Theme as ThemeChoice, Workspace,
+};
 use llmdesk_core::watch::Watcher;
+use llmdesk_core::{paths, releases};
 
 use crate::chat::Thumbs;
 use crate::chats::{Chats, Moved};
@@ -31,6 +36,7 @@ use crate::models::{FileIndex, JobKind, Models};
 use crate::models_page::ModelsPage;
 use crate::notify::Notifier;
 use crate::office_page::OfficePage;
+use crate::own_tools::add_prompt;
 use crate::pane::{Pane, Terminal};
 use crate::sidebar::Sidebar;
 use crate::status::Statuses;
@@ -69,6 +75,8 @@ pub enum Naming {
     Space(Option<usize>),
     /// A new file in this folder.
     File(PathBuf),
+    /// A text to send again later.
+    Prompt(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +99,20 @@ pub enum Action {
     ChatWith(String),
     /// A conversation, or an earlier session of any provider.
     OpenSession(String, Place),
+    /// The same, at the last place where these words were said.
+    OpenFound(String, String, Place),
+    /// The first message of a conversation, for several assistants or in copies of the project.
+    Begin {
+        id: String,
+        message: Message,
+        others: Vec<Choice>,
+        separate: bool,
+    },
+    /// The work in the copy of a conversation comes into the project.
+    MergeCopy(String),
+    /// After a question. The second one does it.
+    RemoveCopy(String),
+    RemoveCopyNow(String),
     OpenTerminal(Launch, Place),
     /// The default shell in the current folder.
     NewTerminal,
@@ -176,6 +198,14 @@ pub enum Action {
     SendHome(AgentId),
     SendHomeNow(AgentId),
     RefreshUsage,
+    CheckUpdates,
+    RunTask(String),
+    /// The lists on the Tools page changed.
+    SavePrompts,
+    SaveTasks,
+    ShowTasks,
+    /// Files on disk are not what they were.
+    FilesChanged,
     ToggleSidebar,
     ToggleActivity,
     ToggleNotifications,
@@ -240,6 +270,9 @@ pub struct App {
     chats: Chats,
     models: Models,
     files: FileIndex,
+    prompts: Vec<SavedPrompt>,
+    tasks: Vec<Task>,
+    work: work::Work,
     thumbs: Thumbs,
     /// Projects and recent work, as last put together.
     lists: lists::Lists,
@@ -263,6 +296,8 @@ pub struct App {
     panes: HashMap<PaneId, Pane>,
     next_id: u64,
     palette: Option<Palette>,
+    /// It also looks for what was said in conversations.
+    palette_deep: bool,
     /// Where a palette choice opens, carried from the first list to the folder list.
     palette_place: Place,
     dialog: Option<Dialog>,
@@ -297,6 +332,9 @@ impl App {
         let checks = paths::data_dir().join("usage");
         let mut app = Self {
             organizer: store.organizer(),
+            prompts: store.prompts(),
+            tasks: store.tasks(),
+            work: work::Work::default(),
             store,
             motion: Motion { reduced },
             theme,
@@ -325,6 +363,7 @@ impl App {
             panes: HashMap::new(),
             next_id: 1,
             palette: None,
+            palette_deep: false,
             palette_place: Place::Tab,
             dialog: None,
             prompt: None,
@@ -351,6 +390,9 @@ impl App {
         }
         app.fill_space();
         app.library.refresh(ctx);
+        // This may already be the version that was new last time.
+        let own = env!("CARGO_PKG_VERSION");
+        app.settings.newer_version.take_if(|version| !releases::is_newer(version, own));
         if !app.store.is_primary() {
             app.notify("LLMDesk is already open. The tabs of this second window are not saved.".into());
         }
@@ -371,7 +413,7 @@ impl App {
     /// There is always something to write in.
     fn fill_space(&mut self) {
         if self.spaces[self.space].tabs.is_empty() {
-            let cwd = self.current_folder();
+            let cwd = self.current_project();
             let pane = self.empty_chat(cwd);
             let tab = Tab { key: self.new_id(), layout: Node::Pane(pane), focus: pane };
             let space = &mut self.spaces[self.space];
@@ -418,6 +460,20 @@ impl App {
             .unwrap_or_else(paths::home)
     }
 
+    /// The same, but the project itself where the current pane works in a copy of it.
+    fn current_project(&self) -> PathBuf {
+        let folder = self.current_folder();
+        if !folder.starts_with(work::copies_dir()) {
+            return folder;
+        }
+        let metas = self.chats.open().map(|chat| &chat.meta).chain(&self.chats.metas);
+        let copies = metas.filter_map(|meta| meta.copy.as_ref());
+        copies
+            .into_iter()
+            .find(|copy| folder.starts_with(&copy.root))
+            .map_or_else(paths::home, |copy| copy.origin.clone())
+    }
+
     #[cfg(feature = "dev-tools")]
     pub fn start_all_panes(&mut self, ctx: &Context) {
         self.panes.values_mut().filter_map(Pane::terminal).for_each(|terminal| terminal.ensure_started(ctx));
@@ -426,7 +482,7 @@ impl App {
     #[cfg(feature = "dev-tools")]
     pub fn test_notification(&mut self, ctx: &Context) {
         if let Some(id) = self.agents.sessions().next().map(|agent| agent.info.id.clone()) {
-            self.notifier.show(ctx, "Test", "Needs you: nothing, this is a test", id);
+            self.notifier.show(ctx, "Test", "Needs you: nothing, this is a test", Some(id));
         }
     }
 
@@ -446,7 +502,9 @@ impl App {
         match action {
             Action::OpenPalette => {
                 self.library.refresh(ctx);
-                self.palette_place = Place::Tab;
+                // So that the newest messages can be found.
+                self.chats.save_all();
+                (self.palette_place, self.palette_deep) = (Place::Tab, true);
                 self.palette = Some(Palette::new("Search conversations, folders and commands", self.main_items()));
             }
             Action::ShowPage(page) => {
@@ -462,6 +520,11 @@ impl App {
                 self.new_chat(None, Some(choice));
             }
             Action::OpenSession(id, place) => self.open_session(&id, place),
+            Action::OpenFound(id, words, place) => self.open_found(&id, words, place),
+            Action::Begin { id, message, others, separate } => self.begin(ctx, &id, message, others, separate),
+            Action::MergeCopy(id) => self.merge_copy(ctx, &id),
+            Action::RemoveCopy(id) => self.ask_to_remove_copy(&id),
+            Action::RemoveCopyNow(id) => self.remove_copy(ctx, &id),
             Action::OpenTerminal(launch, place) => {
                 // One session must not run in two places.
                 if let Some(id) =
@@ -476,6 +539,7 @@ impl App {
                 self.open(launch, Place::Tab);
             }
             Action::ChooseFolder(kind) => {
+                self.palette_deep = false;
                 self.palette = Some(Palette::new("Choose a folder", self.folder_items(kind)));
             }
             Action::BrowseFolder(kind, place) => self.pick(ctx, Picking::Terminal(kind, place)),
@@ -545,19 +609,27 @@ impl App {
             Action::Separate(folder) => self.organize(|organizer| organizer.separate(&folder)),
             Action::RemoveGroup(home) => self.organize(|organizer| organizer.remove_group(&home)),
             Action::DeleteChat(id) => {
+                let copy = self.copy_of(&id).map_or_else(String::new, |copy| {
+                    let branch = &copy.branch;
+                    format!(" Its copy of the project goes too. Work that is not merged stays in the branch {branch}.")
+                });
                 self.dialog = Some(Dialog {
                     title: format!("Delete “{}”?", self.title_of(&id)),
-                    body: "LLMDesk forgets this conversation. Files that were changed in it stay as they are, and \
-                           Claude Code and Antigravity keep their own records."
-                        .into(),
+                    body: format!(
+                        "LLMDesk forgets this conversation. Files that were changed in it stay as they are, and \
+                         Claude Code and Antigravity keep their own records.{copy}"
+                    ),
                     confirm: "Delete",
                     danger: true,
                     action: Action::DeleteChatNow(id),
                 });
             }
             Action::DeleteChatNow(id) => {
-                let pane = self.pane_of(&id);
+                let (pane, copy, title) = (self.pane_of(&id), self.copy_of(&id), self.title_of(&id));
                 self.chats.delete(&id);
+                if let Some(copy) = copy {
+                    self.drop_copy_of(ctx, copy, title);
+                }
                 pane.into_iter().for_each(|pane| self.close_pane(pane));
                 self.organize(|organizer| organizer.mark(&id, |marks| *marks = Default::default()));
             }
@@ -642,6 +714,15 @@ impl App {
             Action::SendHome(id) => self.ask_to_send_home(id),
             Action::SendHomeNow(id) => self.send_home(&id),
             Action::RefreshUsage => self.meters.refresh(ctx),
+            Action::CheckUpdates => self.look_for_update(ctx, true),
+            Action::RunTask(id) => self.run_task(&id),
+            Action::SavePrompts => self.save_prompts(),
+            Action::SaveTasks => self.save_tasks(),
+            Action::ShowTasks => {
+                self.page = Some(Page::Tools);
+                self.tools_page.show_tasks();
+            }
+            Action::FilesChanged => self.tree.outdated(),
             Action::ToggleActivity => self.change_settings(|s| s.activity_open = !s.activity_open),
             Action::ToggleNotifications => self.change_settings(|s| s.notifications = !s.notifications),
             Action::ToggleSidebar => self.change_settings(|s| s.sidebar_open = !s.sidebar_open),
@@ -723,7 +804,7 @@ impl App {
 
     fn new_chat(&mut self, cwd: Option<PathBuf>, choice: Option<Choice>) {
         self.page = None;
-        let folder = cwd.clone().unwrap_or_else(|| self.current_folder());
+        let folder = cwd.clone().unwrap_or_else(|| self.current_project());
         // An empty conversation is as good as a new one.
         if let Some(id) = self.empty_in_focus() {
             if let Some(chat) = self.chats.get_mut(&id) {
@@ -747,8 +828,11 @@ impl App {
 
     fn open(&mut self, launch: Launch, place: Place) {
         self.page = None;
-        self.settings.remember_folder(&launch.cwd);
-        self.save_settings();
+        // A copy of a project is not a place to begin something else.
+        if !launch.cwd.starts_with(work::copies_dir()) {
+            self.settings.remember_folder(&launch.cwd);
+            self.save_settings();
+        }
         let id = self.add_pane(launch);
         let key = self.new_id();
         let space = &mut self.spaces[self.space];
@@ -801,6 +885,11 @@ impl App {
             return self.save_workspace();
         }
         self.open(Launch::chat(&id, kind, &cwd), place);
+    }
+
+    fn copy_of(&self, id: &str) -> Option<Copy> {
+        let open = self.chats.get(id).map(|chat| &chat.meta);
+        open.or_else(|| self.chats.metas.iter().find(|meta| meta.id == id))?.copy.clone()
     }
 
     /// The pane that shows this conversation or session.
@@ -1024,6 +1113,7 @@ impl App {
             Naming::Space(None) => ("New workspace", String::new()),
             Naming::Space(Some(index)) => ("Rename the workspace", self.spaces[*index].name.clone()),
             Naming::File(_) => ("New file", String::new()),
+            Naming::Prompt(_) => ("Save as a prompt", String::new()),
         };
         self.prompt = Some(Prompt { title, text, naming, just_opened: true });
     }
@@ -1055,6 +1145,14 @@ impl App {
                 self.save_workspace();
             }
             Naming::File(folder) => self.create_file(&folder, text),
+            Naming::Prompt(prompt) => {
+                if skills::valid_name(text).is_empty() {
+                    return self.notify("The name needs at least one letter or digit.".into());
+                }
+                let name = add_prompt(&mut self.prompts, text, &prompt);
+                self.save_prompts();
+                self.notify(format!("Saved. Type /{name} in any conversation to use it."));
+            }
         }
     }
 
@@ -1100,7 +1198,9 @@ impl App {
     }
 
     fn notify(&mut self, text: String) {
-        self.toast = Some(Toast { text, until: Instant::now() + Duration::from_secs(5) });
+        // Long enough to read it.
+        let time = Duration::from_secs(4) + Duration::from_millis(45) * text.chars().count().min(200) as u32;
+        self.toast = Some(Toast { text, until: Instant::now() + time });
     }
 
     // ---- what happens by itself ----
@@ -1215,7 +1315,7 @@ impl App {
         if !self.had_focus {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
             if self.settings.notifications {
-                self.notifier.show(ctx, &title, &what, id);
+                self.notifier.show(ctx, &title, &what, Some(id));
             }
         } else if what != "Finished" {
             self.notify(format!("{title}: {what}"));
@@ -1236,6 +1336,7 @@ impl App {
             self.notifier.hide();
             self.tree.outdated();
             self.tools_page.outdated();
+            self.panes.values_mut().filter_map(Pane::chat).for_each(|chat| chat.view.files_changed());
         }
         self.had_focus = focused;
 
@@ -1256,6 +1357,7 @@ impl App {
         }
         let working = self.chats.open().any(|chat| chat.state() != State::Idle);
         self.meters.poll(ctx, focused || self.agents.any_active() || working);
+        self.poll_work(ctx);
         if self.agents.any_active() || working {
             // Keeps the clocks in the lists running.
             ctx.request_repaint_after(Duration::from_secs(1));

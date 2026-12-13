@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, ScreenshotCallback, ViewportCommand, pos2};
 
 /// One step per line, `#` starts a comment:
-/// `wait MS`, `key Ctrl+Shift+T`, `type TEXT`, `move X Y`, `click X Y`, `rightclick X Y`,
+/// `wait MS`, `key Ctrl+Shift+T`, `type TEXT`, `move X Y`, `click X Y`, `rightclick X Y`, `ctrlclick X Y`,
 /// `drag X1 Y1 X2 Y2`, `wheel LINES`, `expect TEXT` (in a visible terminal), `shot FILE`,
 /// `stats` (memory, and time per frame since the last one), `blur`, `focus`, `notify` (about the first running session), `close`.
 pub struct Script {
@@ -84,6 +84,10 @@ impl Script {
             "type" => rest.chars().for_each(|c| self.queue.push_back(vec![Event::Text(c.into())])),
             "move" => self.move_to(at(0)),
             "click" => self.click(at(0), PointerButton::Primary),
+            "ctrlclick" => {
+                self.modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+                self.click(at(0), PointerButton::Primary);
+            }
             "rightclick" => self.click(at(0), PointerButton::Secondary),
             "drag" => {
                 self.move_to(at(0));

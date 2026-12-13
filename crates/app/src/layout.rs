@@ -54,6 +54,23 @@ pub fn split(layout: &mut Layout, target: PaneId, new: PaneId, axis: Axis) {
     }
 }
 
+/// The same room for each: up to three in a row, four in two rows.
+pub fn side_by_side(panes: &[PaneId]) -> Layout {
+    let split = |axis, share: f32, first, second| {
+        let (first, second) = (Box::new(side_by_side(first)), Box::new(side_by_side(second)));
+        Node::Split { axis, ratio: share, first, second }
+    };
+    match panes {
+        [] => Node::Pane(0),
+        [one] => Node::Pane(*one),
+        [_, _, _, _] => {
+            let row = |two: &[PaneId]| Box::new(side_by_side(two));
+            Node::Split { axis: Axis::Column, ratio: 0.5, first: row(&panes[..2]), second: row(&panes[2..]) }
+        }
+        more => split(Axis::Row, 1.0 / more.len() as f32, &more[..1], &more[1..]),
+    }
+}
+
 /// Removes a pane; its neighbour takes the space. `None` when it was the last one.
 pub fn remove(layout: Layout, target: PaneId) -> Option<Layout> {
     match layout {
@@ -161,6 +178,19 @@ mod tests {
         split(&mut layout, 1, 2, Axis::Row);
         split(&mut layout, 2, 3, Axis::Column);
         layout
+    }
+
+    #[test]
+    fn several_get_the_same_room() {
+        let widths = |panes: &[PaneId]| {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(912.0, 606.0));
+            let placed = arrange(&side_by_side(panes), area).panes;
+            placed.into_iter().map(|(id, rect)| (id, rect.width(), rect.height())).collect::<Vec<_>>()
+        };
+        let three = widths(&[7, 8, 9]);
+        assert_eq!(three.iter().map(|(id, ..)| *id).collect::<Vec<_>>(), [7, 8, 9]);
+        assert!(three.iter().all(|(_, width, height)| (width - 300.0).abs() < 4.0 && *height == 606.0), "{three:?}");
+        assert!(widths(&[1, 2, 3, 4]).iter().all(|(_, width, height)| (*width, *height) == (453.0, 300.0)));
     }
 
     #[test]

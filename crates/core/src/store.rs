@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::chat::Choice;
 use crate::launch::{Kind, Launch};
 use crate::organize::Organizer;
+use crate::schedule::Task;
+use crate::usage::Warned;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -48,6 +51,14 @@ pub struct Settings {
     pub sidebar_files: bool,
     pub activity_open: bool,
     pub notifications: bool,
+    /// Say so before a plan limit is reached.
+    pub usage_warnings: bool,
+    pub warned: Vec<Warned>,
+    /// Ask GitHub once a day for a newer version. Off until the user wants it.
+    pub check_updates: bool,
+    pub updates_checked: Option<SystemTime>,
+    /// A newer version, as last heard.
+    pub newer_version: Option<String>,
     pub default_shell: Kind,
     /// Who answers in new conversations.
     pub choice: Choice,
@@ -66,6 +77,11 @@ impl Default for Settings {
             sidebar_files: false,
             activity_open: false,
             notifications: true,
+            usage_warnings: true,
+            warned: Vec::new(),
+            check_updates: false,
+            updates_checked: None,
+            newer_version: None,
             default_shell: Kind::PowerShell,
             choice: Choice::default(),
             recent_folders: Vec::new(),
@@ -82,6 +98,23 @@ impl Settings {
         self.recent_folders.insert(0, folder.to_owned());
         self.recent_folders.truncate(12);
     }
+}
+
+/// A text the user wants to send again. `{{words}}` in it are blanks to fill in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Prompt {
+    /// Typed after a slash, so one word.
+    pub name: String,
+    pub text: String,
+}
+
+/// The first blank at or after `from`, as bytes with its braces.
+pub fn blank(text: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    let start = from + text.get(from..)?.find("{{")?;
+    let end = start + text[start..].find("}}")? + 2;
+    // Blanks are short and on one line. Anything else is probably code.
+    let inside = &text[start + 2..end - 2];
+    if inside.contains(['\n', '{']) || inside.len() > 60 { blank(text, start + 2) } else { Some(start..end) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +221,22 @@ impl Store {
         self.write("organize.json", organizer)
     }
 
+    pub fn prompts(&self) -> Vec<Prompt> {
+        self.read("prompts.json")
+    }
+
+    pub fn save_prompts(&self, prompts: &[Prompt]) -> io::Result<()> {
+        self.write("prompts.json", &prompts)
+    }
+
+    pub fn tasks(&self) -> Vec<Task> {
+        self.read("tasks.json")
+    }
+
+    pub fn save_tasks(&self, tasks: &[Task]) -> io::Result<()> {
+        self.write("tasks.json", &tasks)
+    }
+
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
         self.write("settings.json", settings)
     }
@@ -230,6 +279,16 @@ mod tests {
         let saved = Workspace { spaces: vec![space], window: Some((900.0, 600.0)), ..Workspace::default() };
         store.save_workspace(&saved).unwrap();
         assert_eq!(store.workspace(), saved);
+    }
+
+    #[test]
+    fn blanks_are_found_one_after_the_other() {
+        let text = "Review {{file}} for {{what to look for}}. Keep { braces } and {{\ncode }}.";
+        let first = blank(text, 0).unwrap();
+        assert_eq!(&text[first.clone()], "{{file}}");
+        let second = blank(text, first.end).unwrap();
+        assert_eq!(&text[second.clone()], "{{what to look for}}");
+        assert_eq!(blank(text, second.end), None);
     }
 
     #[test]

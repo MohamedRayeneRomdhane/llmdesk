@@ -40,7 +40,7 @@ impl App {
         let mut hasher = DefaultHasher::new();
         for chat in self.chats.open() {
             let state = (chat.state() as u8, chat.meta.choice.provider.label());
-            (&chat.meta.id, &chat.meta.title, &chat.meta.cwd, state, chat.items.is_empty()).hash(&mut hasher);
+            (&chat.meta.id, &chat.meta.title, chat.meta.project(), state, chat.items.is_empty()).hash(&mut hasher);
         }
         for agent in self.agents.sessions() {
             (&agent.info.id, &agent.info.title, agent.is_active()).hash(&mut hasher);
@@ -65,7 +65,9 @@ impl App {
             kind: entry.kind,
         });
         let recent = recent.collect();
-        let folders = self.library.folders(&self.settings.recent_folders);
+        let mut folders = self.library.folders(&self.settings.recent_folders);
+        let copies = super::work::copies_dir();
+        folders.retain(|folder| !folder.starts_with(&copies));
         self.lists = Lists { sections, archive, recent, folders, print };
     }
 
@@ -80,13 +82,15 @@ impl App {
             if seen.insert(meta.id.as_str()) {
                 let title = if meta.title.is_empty() { "Untitled".into() } else { meta.title.clone() };
                 let (id, kind) = (meta.id.clone(), meta.choice.provider.kind());
-                let (cwd, modified) = (meta.cwd.clone(), meta.modified);
+                let (cwd, modified) = (meta.project().to_owned(), meta.modified);
                 let live = self.chats.get(&id).is_some_and(|chat| chat.state() != State::Idle);
                 entries.push(Entry { id, kind, title, cwd, modified, live, pinned: false });
             }
         }
         let active = |id: &str| self.agents.get(id).is_some_and(|agent| agent.is_active());
-        for session in &self.library.sessions {
+        // Work in copies belongs to conversations that are listed above, or were deleted.
+        let copies = super::work::copies_dir();
+        for session in self.library.sessions.iter().filter(|session| !session.cwd.starts_with(&copies)) {
             if !linked.contains(session.id.as_str()) && seen.insert(&session.id) {
                 let (id, title, cwd) = (session.id.clone(), session.title.clone(), session.cwd.clone());
                 let live = active(&id);
@@ -102,7 +106,7 @@ impl App {
             }
         }
         // New sessions in other windows, before they are saved anywhere.
-        for agent in self.agents.sessions().filter(|agent| agent.is_active()) {
+        for agent in self.agents.sessions().filter(|agent| agent.is_active() && !agent.info.cwd.starts_with(&copies)) {
             let info = &agent.info;
             if !linked.contains(info.id.as_str()) && seen.insert(&info.id) {
                 let (id, title, cwd) = (info.id.clone(), info.title.clone(), info.cwd.clone());
@@ -190,7 +194,8 @@ impl App {
                 .hint("Ctrl+Shift+O"),
             Item::new("Models", "Plans, downloads and local models", Action::ShowPage(Some(Page::Models))),
             Item::new("Files", format!("in {here}"), Action::ShowFiles).hint("Ctrl+Shift+E"),
-            Item::new("Tools", "Skills, MCP servers, agent definitions", Action::ShowPage(Some(Page::Tools))),
+            Item::new("Tools", "Prompts, skills, MCP servers, agent definitions", Action::ShowPage(Some(Page::Tools))),
+            Item::new("Scheduled tasks", "Work that starts by itself", Action::ShowTasks),
             Item::new("Settings", "", Action::ShowPage(Some(Page::Settings))),
         ]);
 

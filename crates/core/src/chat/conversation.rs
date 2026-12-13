@@ -14,10 +14,13 @@ use super::{
     Answer, Author, Choice, Engine, Event, Item, Message, Mode, Outbox, Outcome, Provider, Request, SlashCommand,
     Start, claude, start, text,
 };
+use crate::changes::FileChange;
 use crate::claude_live::clip;
+use crate::copies::Copy;
 use crate::history::SessionInfo;
 use crate::launch::{Kind, new_uuid};
 use crate::models::{Model, display_name};
+use crate::paths;
 use crate::time::parse_utc;
 use crate::usage::Limit;
 
@@ -40,9 +43,35 @@ pub struct Meta {
     /// Each provider keeps its own copy of the conversation.
     #[serde(default)]
     pub links: BTreeMap<Provider, Link>,
+    /// Missing in conversations from before changes could be reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed: Option<Reviewed>,
+    /// Set while it works in a copy of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Copy>,
+}
+
+/// Up to which item the user has looked at changes: of all files, and of single ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Reviewed {
+    all: usize,
+    files: BTreeMap<String, usize>,
 }
 
 impl Meta {
+    /// The folder the user chose, even while the work happens in a copy of it.
+    pub fn project(&self) -> &Path {
+        self.copy.as_ref().map_or(&self.cwd, |copy| &copy.origin)
+    }
+
+    /// Goes on in the project itself. Assistants keep sessions by folder, so they start new ones.
+    pub fn leave_copy(&mut self) {
+        if let Some(copy) = self.copy.take() {
+            self.cwd = copy.origin;
+            self.links.clear();
+        }
+    }
+
     /// The providers' sessions that belong to this conversation alone.
     pub fn sessions(&self) -> impl Iterator<Item = &str> {
         self.links.values().filter(|link| !link.fork).map(|link| link.session.as_str())
@@ -112,11 +141,17 @@ impl Conversation {
     pub fn new(cwd: PathBuf, choice: Choice, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let now = SystemTime::now();
         let (title, links) = (String::new(), BTreeMap::new());
-        let meta = Meta { id: new_uuid(), title, cwd, created: now, modified: now, choice, links };
+        let id = new_uuid();
+        let meta = Meta { id, title, cwd, created: now, modified: now, choice, links, reviewed: None, copy: None };
         Self::with(meta, Vec::new(), wake)
     }
 
-    pub fn with(meta: Meta, items: Vec<Item>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn with(mut meta: Meta, items: Vec<Item>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        // Nobody wants to go through everything from before this was recorded.
+        meta.reviewed.get_or_insert_with(|| Reviewed { all: items.len(), ..Reviewed::default() });
+        if meta.copy.as_ref().is_some_and(|copy| !copy.root.exists()) {
+            meta.leave_copy();
+        }
         Self {
             started_with: meta.choice.clone(),
             meta,
@@ -151,6 +186,8 @@ impl Conversation {
         let link = Link { session: info.id.clone(), seen: items.len(), fork: shared };
         conversation.meta.links.insert(provider, link);
         conversation.items = items;
+        conversation.keep(None);
+        conversation.unsaved = false;
         conversation
     }
 
@@ -159,6 +196,13 @@ impl Conversation {
         let mut branch = Self::new(self.meta.cwd.clone(), self.meta.choice.clone(), self.wake.clone());
         branch.meta.title.clone_from(&self.meta.title);
         branch.items = self.items[..items.min(self.items.len())].to_vec();
+        branch.meta.reviewed = self.meta.reviewed.clone().map(|mut reviewed| {
+            let items = branch.items.len();
+            reviewed.all = reviewed.all.min(items);
+            reviewed.files.values_mut().for_each(|seen| *seen = (*seen).min(items));
+            reviewed
+        });
+        branch.meta.copy.clone_from(&self.meta.copy);
         branch.unsaved = true;
         branch
     }
@@ -353,8 +397,60 @@ impl Conversation {
                 link.seen = items.len();
             }
             self.items = items;
-            self.version += 1;
+            // The other window looks after its own changes.
+            self.keep(None);
         }
+    }
+
+    // ---- changed files ----
+
+    /// Files with changes the user has not decided about, in the order they were first changed.
+    pub fn changes(&self) -> Vec<FileChange> {
+        let reviewed = self.meta.reviewed.clone().unwrap_or_default();
+        let mut found: Vec<FileChange> = Vec::new();
+        for (index, item) in self.items.iter().enumerate().skip(reviewed.all) {
+            let Item::Tool(call) = item else { continue };
+            let Some(diff) = call.diff.as_ref().filter(|diff| !diff.path.is_empty()) else { continue };
+            if call.outcome != Outcome::Done {
+                continue;
+            }
+            let path = paths::normalize(&self.meta.cwd.join(&diff.path).to_string_lossy());
+            if reviewed.files.get(&key(&path)).is_some_and(|seen| index < *seen) {
+                continue;
+            }
+            match found.iter_mut().find(|known| paths::same_folder(&known.path, &path)) {
+                Some(known) => known.edits.push(diff.clone()),
+                None => found.push(FileChange { path, edits: vec![diff.clone()] }),
+            }
+        }
+        found
+    }
+
+    /// The user decided about the changes of this file so far, or of all.
+    pub fn keep(&mut self, file: Option<&Path>) {
+        let items = self.items.len();
+        let reviewed = self.meta.reviewed.get_or_insert_default();
+        match file {
+            Some(file) => drop(reviewed.files.insert(key(file), items)),
+            None => *reviewed = Reviewed { all: items, ..Reviewed::default() },
+        }
+        self.touch();
+    }
+
+    /// Its program, to be ended before something else needs the folder. Only while nothing runs.
+    pub fn let_go(&mut self) -> Option<Box<dyn Engine>> {
+        if self.busy.is_some() {
+            return None;
+        }
+        match std::mem::replace(&mut self.running, Running::No) {
+            Running::Yes(engine) => Some(engine),
+            _ => None,
+        }
+    }
+
+    /// After a change of `meta` from outside.
+    pub fn changed(&mut self) {
+        self.touch();
     }
 
     pub fn rename(&mut self, title: &str) {
@@ -571,6 +667,10 @@ impl Conversation {
     }
 }
 
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
 impl Outcome {
     /// Late news about a finished step must not make it look busy again.
     fn max_by_progress(self, other: Self) -> Self {
@@ -753,7 +853,7 @@ fn write(path: &Path, meta: &Meta, items: &[Item]) -> io::Result<()> {
 }
 
 /// A title from a message: its start, cut between words.
-fn headline(text: &str) -> String {
+pub fn headline(text: &str) -> String {
     const LONGEST: usize = 60;
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
     // The first sentence, if there are several.

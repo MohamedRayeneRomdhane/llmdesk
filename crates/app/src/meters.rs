@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use egui::{Align2, Context, FontId, Popup, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use llmdesk_core::launch::Kind;
-use llmdesk_core::usage::{self, Limit, Usage};
+use llmdesk_core::usage::{self, Limit, Usage, Warned};
 
 use crate::icons;
 use crate::library::age;
@@ -27,6 +27,8 @@ struct Meter {
 
 pub struct Meters {
     list: Vec<Meter>,
+    /// Numbers came in since the last look for warnings.
+    fresh: bool,
     work_dir: PathBuf,
 }
 
@@ -34,7 +36,7 @@ impl Meters {
     /// The providers' programs run in `work_dir`, which needs no files.
     pub fn new(work_dir: PathBuf) -> Self {
         let meter = |kind| Meter { kind, usage: None, error: None, pending: None, asked: None, asked_by_user: false };
-        Self { list: [Kind::Claude, Kind::Antigravity].map(meter).into(), work_dir }
+        Self { list: [Kind::Claude, Kind::Antigravity].map(meter).into(), fresh: false, work_dir }
     }
 
     /// Collects answers, and asks again when `wanted` and the numbers are old.
@@ -42,7 +44,10 @@ impl Meters {
         for meter in &mut self.list {
             if let Some(pending) = &meter.pending {
                 match pending.try_recv() {
-                    Ok(Ok(usage)) => (meter.usage, meter.error, meter.pending) = (Some(usage), None, None),
+                    Ok(Ok(usage)) => {
+                        (meter.usage, meter.error, meter.pending) = (Some(usage), None, None);
+                        self.fresh = true;
+                    }
                     Ok(Err(error)) => (meter.error, meter.pending) = (Some(error), None),
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => meter.pending = None,
@@ -60,9 +65,21 @@ impl Meters {
         self.list.iter_mut().for_each(|meter| meter.refresh(ctx, &self.work_dir, true));
     }
 
+    /// What the user should hear before a limit is reached.
+    pub fn warnings(&mut self, warned: &mut Vec<Warned>) -> Vec<String> {
+        if !std::mem::take(&mut self.fresh) {
+            return Vec::new();
+        }
+        let now = SystemTime::now();
+        let names = [(Kind::Claude, "Claude"), (Kind::Antigravity, "Gemini")];
+        let limits = names.iter().flat_map(|(kind, name)| self.limits(*kind).iter().map(move |limit| (name, limit)));
+        limits.filter_map(|(name, limit)| usage::warning(name, limit, warned, now)).collect()
+    }
+
     /// Fresh numbers that a running conversation brought along.
     pub fn report(&mut self, kind: Kind, limits: Vec<Limit>) {
         let Some(meter) = self.list.iter_mut().find(|meter| meter.kind == kind) else { return };
+        self.fresh = true;
         for fresh in limits {
             let usage = meter.usage.get_or_insert_with(|| Usage { limits: Vec::new(), at: SystemTime::now() });
             usage.at = SystemTime::now();

@@ -17,7 +17,18 @@ use crate::widgets::{bytes, chip, dim, elided, kind_icon, symbol};
 const ABOVE_RIGHT: [RectAlign; 2] = [RectAlign::BOTTOM_END, RectAlign::TOP_START];
 const ABOVE_LEFT: [RectAlign; 2] = [RectAlign::BOTTOM_START, RectAlign::TOP_END];
 
-pub fn model_chip(ui: &mut Ui, choice: &mut Choice, models: &mut Models, shortcut: bool, theme: &Theme) {
+/// More answers side by side would be too narrow to read.
+const MOST_OTHERS: usize = 3;
+
+/// `others` get the same question, where that is possible.
+pub fn model_chip(
+    ui: &mut Ui,
+    choice: &mut Choice,
+    mut others: Option<&mut Vec<Choice>>,
+    models: &mut Models,
+    shortcut: bool,
+    theme: &Theme,
+) {
     let name = models.name(choice.provider, choice.model.as_deref());
     let label = match choice.effort {
         Some(effort) if !models.efforts(choice.provider, choice.model.as_deref()).is_empty() => {
@@ -25,6 +36,8 @@ pub fn model_chip(ui: &mut Ui, choice: &mut Choice, models: &mut Models, shortcu
         }
         _ => name,
     };
+    let more = others.as_ref().map_or(0, |others| others.len());
+    let label = if more > 0 { format!("{label} + {more}") } else { label };
     let kind = choice.provider.kind();
     let button = chip(ui, kind_icon(kind), &label, theme.kind(kind), theme).on_hover_text("Model and effort (Ctrl+M)");
     if shortcut && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::M)) {
@@ -35,8 +48,20 @@ pub fn model_chip(ui: &mut Ui, choice: &mut Choice, models: &mut Models, shortcu
         ui.set_width(310.0);
         models.wanted(ui.ctx());
         let height = (ui.ctx().content_rect().height() * 0.5).min(430.0);
-        let picked = ScrollArea::vertical().max_height(height).show(ui, |ui| list(ui, choice, models, theme)).inner;
+        let picked = ScrollArea::vertical()
+            .max_height(height)
+            .show(ui, |ui| list(ui, choice, others.as_deref_mut(), models, theme));
+        let picked = picked.inner;
         details(ui, choice, models, theme);
+        if let Some(others) = others {
+            ui.separator();
+            let text = match others.len() {
+                0 => "Ctrl+click asks several at once, side by side.",
+                MOST_OTHERS => "Four at once is the most. Ctrl+click takes one out.",
+                _ => "All of them get your message. Ctrl+click adds and takes out.",
+            };
+            ui.label(dim(text, theme).size(12.0));
+        }
         if picked {
             ui.close();
         }
@@ -75,14 +100,18 @@ fn entry(ui: &mut Ui, name: &str, (note, note_color): (&str, Color32), chosen: b
 }
 
 /// Returns whether the user picked one.
-fn list(ui: &mut Ui, choice: &mut Choice, models: &Models, theme: &Theme) -> bool {
+fn list(ui: &mut Ui, choice: &mut Choice, others: Option<&mut Vec<Choice>>, models: &Models, theme: &Theme) -> bool {
     ui.spacing_mut().item_spacing.y = 1.0;
+    let is =
+        |choice: &Choice, provider, model: &String| choice.provider == provider && choice.model.as_ref() == Some(model);
+    let also =
+        |provider, model: &String| others.as_ref().is_some_and(|all| all.iter().any(|one| is(one, provider, model)));
     let mut picked: Option<(Provider, String)> = None;
     for provider in [Provider::Claude, Provider::Antigravity] {
         heading(ui, provider, theme);
         let list = if provider == Provider::Claude { &models.claude } else { &models.gemini };
         for model in list {
-            let chosen = choice.provider == provider && choice.model.as_ref() == Some(&model.id);
+            let chosen = is(choice, provider, &model.id) || also(provider, &model.id);
             if entry(ui, &model.name, ("", theme.dim), chosen, theme) {
                 picked = Some((provider, model.id.clone()));
             }
@@ -96,7 +125,7 @@ fn list(ui: &mut Ui, choice: &mut Choice, models: &Models, theme: &Theme) -> boo
     let mut any = false;
     for model in models.local.iter().filter(|model| model.chat) {
         any = true;
-        let chosen = choice.provider == Provider::Local && choice.model.as_ref() == Some(&model.name);
+        let chosen = is(choice, Provider::Local, &model.name) || also(Provider::Local, &model.name);
         let (note, color) = match (&model.loaded, models.fit(model.size)) {
             (Some(_), _) => ("Ready".to_owned(), theme.good),
             (None, Fit::Fast) => (bytes(model.size), theme.dim),
@@ -117,6 +146,25 @@ fn list(ui: &mut Ui, choice: &mut Choice, models: &Models, theme: &Theme) -> boo
     }
     let Some((provider, model)) = picked else { return false };
     let efforts = models.efforts(provider, Some(&model));
+    if let Some(others) = others {
+        if !ui.input(|i| i.modifiers.command) {
+            others.clear();
+        } else {
+            if is(choice, provider, &model) {
+                // Another one takes its place, if there is one.
+                if !others.is_empty() {
+                    *choice = others.remove(0);
+                }
+            } else if let Some(at) = others.iter().position(|one| is(one, provider, &model)) {
+                others.remove(at);
+            } else if others.len() < MOST_OTHERS {
+                let effort = choice.effort.filter(|effort| efforts.contains(effort));
+                let (model, mode) = (Some(model), choice.mode);
+                others.push(Choice { provider, model, effort, mode, tools_context: None });
+            }
+            return false;
+        }
+    }
     choice.effort = choice.effort.filter(|effort| efforts.contains(effort));
     (choice.provider, choice.model, choice.tools_context) = (provider, Some(model), None);
     true

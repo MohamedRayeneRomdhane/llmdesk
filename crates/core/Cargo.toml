@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 getrandom = "0.4"
+# Already there through serde_json.
+memchr = "2"
 serde.workspace = true
 serde_json.workspace = true
 

@@ -21,8 +21,9 @@ use crate::launch::Kind;
 use crate::models::{Effort, Model, display_name};
 use crate::usage::Limit;
 
-pub use conversation::{Conversation, Meta, State, Store, import};
+pub use conversation::{Conversation, Meta, State, Store, headline, import};
 pub use tools::{ToolKind, kind_of};
+pub(crate) use tools::{cut, is_cut};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -202,6 +203,31 @@ pub struct Diff {
     pub path: String,
     pub old: String,
     pub new: String,
+    #[serde(default, skip_serializing_if = "Extent::is_unknown")]
+    pub extent: Extent,
+}
+
+/// How a change was recorded, which decides how it can be taken back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Extent {
+    /// From an older version, or too long to keep whole.
+    #[default]
+    Unknown,
+    /// A piece of text, replaced once.
+    Text,
+    /// The same, wherever it was.
+    Everywhere,
+    /// Whole lines, with a few around the change.
+    Lines,
+    /// There was no file before.
+    Created,
+}
+
+impl Extent {
+    fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
 }
 
 /// The assistant cannot go on without the user.
@@ -395,7 +421,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// A text field of a JSON object, or nothing.
-fn text<'a>(value: &'a Value, name: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, name: &str) -> &'a str {
     value.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 

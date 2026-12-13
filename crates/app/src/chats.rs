@@ -1,7 +1,7 @@
 //! All conversations that are open or still working, whether or not a tab shows them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
@@ -131,6 +131,12 @@ impl Chats {
 
     pub fn open(&self) -> impl Iterator<Item = &Conversation> {
         self.open.values()
+    }
+
+    /// All that work in this copy of a project.
+    pub fn in_copy<'a>(&'a mut self, root: &'a Path) -> impl Iterator<Item = &'a mut Conversation> {
+        let here = |chat: &&mut Conversation| chat.meta.copy.as_ref().is_some_and(|copy| copy.root == *root);
+        self.open.values_mut().filter(here)
     }
 
     /// The conversation that a provider's session belongs to.

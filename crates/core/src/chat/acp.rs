@@ -18,7 +18,7 @@ use super::{
 use crate::claude_live::clip;
 use crate::launch::Kind;
 use crate::models::group_efforts;
-use crate::{paths, process};
+use crate::{changes, paths, process};
 
 pub struct Acp {
     child: Child,
@@ -371,11 +371,9 @@ fn results(call: &Value) -> (String, Option<Diff>) {
         match text(part, "type") {
             "content" => words.push(text(&part["content"], "text")),
             "diff" => {
-                diff = Some(Diff {
-                    path: text(part, "path").trim_start_matches('/').to_owned(),
-                    old: cut(text(part, "oldText")),
-                    new: cut(text(part, "newText")),
-                });
+                // Both texts are whole files. Without an old one, the file is new.
+                let path = text(part, "path").trim_start_matches('/').to_owned();
+                diff = Some(changes::of_file(path, part["oldText"].as_str(), text(part, "newText")));
             }
             _ => {}
         }

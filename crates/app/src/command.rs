@@ -16,17 +16,32 @@ pub struct Item {
     pub hint: String,
     kind: Option<Kind>,
     icon: &'static str,
+    /// The detail matters more than the title, such as what was said in a conversation.
+    quoted: bool,
     pub action: Action,
 }
 
 impl Item {
     pub fn new(title: impl Into<String>, detail: impl Into<String>, action: Action) -> Self {
         let icon = icon(&action);
-        Self { title: title.into(), detail: detail.into(), hint: String::new(), kind: None, icon, action }
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            hint: String::new(),
+            kind: None,
+            icon,
+            quoted: false,
+            action,
+        }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    pub fn quoted(mut self) -> Self {
+        self.quoted = true;
         self
     }
 
@@ -41,6 +56,12 @@ pub struct Palette {
     items: Vec<Item>,
     query: String,
     matches: Vec<usize>,
+    /// How many of them contain the query as written.
+    exact: usize,
+    /// What was found elsewhere for the query. Comes after the exact matches.
+    found: Vec<Item>,
+    /// More may come.
+    searching: bool,
     selected: usize,
     scroll: f32,
     scroll_to_selected: bool,
@@ -68,11 +89,36 @@ impl Palette {
             items,
             query: String::new(),
             matches,
+            exact: 0,
+            found: Vec::new(),
+            searching: false,
             selected: 0,
             scroll: 0.0,
             scroll_to_selected: false,
             just_opened: true,
         }
+    }
+
+    pub fn query(&self) -> &str {
+        self.query.trim()
+    }
+
+    pub fn set_found(&mut self, found: Vec<Item>, searching: bool) {
+        (self.found, self.searching) = (found, searching);
+        self.selected = self.selected.min(self.count().saturating_sub(1));
+    }
+
+    fn count(&self) -> usize {
+        self.matches.len() + self.found.len()
+    }
+
+    fn item(&self, row: usize) -> Option<&Item> {
+        let found = self.exact..self.exact + self.found.len();
+        if found.contains(&row) {
+            return self.found.get(row - self.exact);
+        }
+        let row = if row < self.exact { row } else { row - self.found.len() };
+        Some(&self.items[*self.matches.get(row)?])
     }
 
     pub fn show(&mut self, ctx: &Context, theme: &Theme, motion: Motion) -> Outcome {
@@ -84,13 +130,13 @@ impl Palette {
         if escape {
             return Outcome::Dismissed;
         }
-        if up + down > 0 && !self.matches.is_empty() {
-            let count = self.matches.len() as isize;
+        if up + down > 0 && self.count() > 0 {
+            let count = self.count() as isize;
             self.selected = (self.selected as isize + down as isize - up as isize).rem_euclid(count) as usize;
             self.scroll_to_selected = true;
         }
-        if enter && let Some(index) = self.matches.get(self.selected) {
-            return Outcome::Chosen { action: self.items[*index].action.clone(), split: ctrl };
+        if enter && let Some(item) = self.item(self.selected) {
+            return Outcome::Chosen { action: item.action.clone(), split: ctrl };
         }
 
         // Starts at 0 on the first frame, then eases in.
@@ -154,9 +200,13 @@ impl Palette {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, theme: &Theme, width: f32, ctrl: bool) -> Option<Outcome> {
-        if self.matches.is_empty() {
+        if self.count() == 0 {
             let (rect, _) = ui.allocate_exact_size(vec2(width, ROW * 2.0), Sense::hover());
-            let text = format!("Nothing matches “{}”", self.query);
+            let text = if self.searching {
+                "Looking through your conversations…".to_owned()
+            } else {
+                format!("Nothing matches “{}”", self.query)
+            };
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), theme.dim);
             return None;
         }
@@ -169,14 +219,14 @@ impl Palette {
             area = area.vertical_scroll_offset(self.scroll.clamp(top + ROW - height, top.max(0.0)).max(0.0));
         }
         let pointer_moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
-        let output = area.show_rows(ui, ROW, self.matches.len(), |ui, rows| {
+        let output = area.show_rows(ui, ROW, self.count(), |ui, rows| {
             for row in rows {
-                let item = &self.items[self.matches[row]];
                 let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
                 // Follow the pointer only when it moves, so arrow keys are not overruled.
                 if response.hovered() && pointer_moved {
                     self.selected = row;
                 }
+                let Some(item) = self.item(row) else { continue };
                 if response.clicked() {
                     outcome = Some(Outcome::Chosen { action: item.action.clone(), split: ctrl });
                 }
@@ -194,16 +244,16 @@ impl Palette {
                     FontId::proportional(12.0),
                     theme.dim,
                 );
-                let text = |text: &str, size: f32, color: Color32, x: f32| {
-                    let room = (hint.left() - 12.0 - x).max(0.0);
+                let text = |text: &str, size: f32, color: Color32, x: f32, share: f32| {
+                    let room = (hint.left() - 12.0 - x).max(0.0) * share;
                     let galley = elided(painter, text, size, color, room);
                     let end = x + galley.size().x;
                     painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
                     end
                 };
-                let end = text(&item.title, 14.0, theme.text, left + 24.0);
+                let end = text(&item.title, 14.0, theme.text, left + 24.0, if item.quoted { 0.35 } else { 1.0 });
                 if hint.left() - end > 60.0 {
-                    text(&item.detail, 12.0, theme.dim, end + 10.0);
+                    text(&item.detail, 12.0, theme.dim, end + 10.0, 1.0);
                 }
             }
         });
@@ -222,6 +272,7 @@ impl Palette {
             })
             .collect();
         scored.sort_by_key(|(score, index)| (-score, *index));
+        self.exact = scored.iter().filter(|(score, _)| *score >= LITERAL).count();
         self.matches = scored.into_iter().map(|(_, index)| index).collect();
         self.selected = 0;
         self.scroll_to_selected = true;
@@ -235,6 +286,7 @@ fn icon(action: &Action) -> &'static str {
         Action::ShowPage(Some(Page::Office)) => icons::PEOPLE,
         Action::ShowPage(Some(Page::Models)) => icons::CHIP,
         Action::ShowPage(Some(Page::Tools)) => icons::WRENCH,
+        Action::ShowTasks => icons::CLOCK,
         Action::ShowFiles => icons::FOLDER,
         Action::SelectSpace(_) => icons::LAYERS,
         Action::BrowseFolder(..) => icons::FOLDER_OPEN,
@@ -245,11 +297,14 @@ fn icon(action: &Action) -> &'static str {
     }
 }
 
+/// Added for a text that contains the query as written.
+const LITERAL: i32 = 100;
+
 /// How well `query` matches, or `None`. Letters must appear in order; starts of words and
 /// unbroken runs score higher, and finding the query as written beats both.
 fn score(query: &str, text: &str) -> Option<i32> {
     let text = text.to_lowercase();
-    let literal = if !query.is_empty() && text.contains(query) { 100 } else { 0 };
+    let literal = if !query.is_empty() && text.contains(query) { LITERAL } else { 0 };
     let text: Vec<char> = text.chars().collect();
     let (mut total, mut at, mut run) = (literal, 0, 0);
     for wanted in query.chars().filter(|c| !c.is_whitespace()) {

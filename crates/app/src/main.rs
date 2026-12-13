@@ -19,6 +19,7 @@ mod models;
 mod models_page;
 mod notify;
 mod office_page;
+mod own_tools;
 mod pane;
 mod rail;
 mod settings_page;
