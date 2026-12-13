@@ -1,3 +1,27 @@
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::paths;
+
+/// A command that runs without a window and without input, for asking a tool something.
+pub fn quiet(program: &Path) -> Command {
+    let mut command = if paths::is_script(program) {
+        let mut command = Command::new("cmd.exe");
+        command.arg("/d").arg("/c").arg(program);
+        command
+    } else {
+        Command::new(program)
+    };
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Whether a process is running. `started` is its creation time as a Windows FILETIME, which tells
 /// the original process apart from a later one that got the same id.
 #[cfg(windows)]

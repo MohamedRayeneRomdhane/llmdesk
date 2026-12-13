@@ -7,7 +7,7 @@ use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Screen
 /// One step per line, `#` starts a comment:
 /// `wait MS`, `key Ctrl+Shift+T`, `type TEXT`, `move X Y`, `click X Y`, `rightclick X Y`,
 /// `drag X1 Y1 X2 Y2`, `wheel LINES`, `expect TEXT` (in a visible terminal), `shot FILE`,
-/// `blur`, `focus`, `notify` (about the first running session), `close`.
+/// `stats` (memory, and time per frame since the last one), `blur`, `focus`, `notify` (about the first running session), `close`.
 pub struct Script {
     steps: VecDeque<String>,
     /// Input for the coming frames, one batch per frame.
@@ -18,6 +18,7 @@ pub struct Script {
     pub notify: bool,
     resume_at: Instant,
     expecting: Option<(String, Instant)>,
+    frames: Vec<f32>,
 }
 
 impl Script {
@@ -33,6 +34,7 @@ impl Script {
             notify: false,
             resume_at: Instant::now() + Duration::from_millis(500),
             expecting: None,
+            frames: Vec::new(),
         }
     }
 
@@ -42,7 +44,8 @@ impl Script {
         input.events.extend(self.queue.pop_front().unwrap_or_default());
     }
 
-    pub fn after_frame(&mut self, ctx: &Context, visible_text: impl Fn() -> String) {
+    pub fn after_frame(&mut self, ctx: &Context, cpu: Option<f32>, visible_text: impl Fn() -> String) {
+        self.frames.extend(cpu.map(|seconds| seconds * 1000.0));
         if !self.queue.is_empty() {
             return ctx.request_repaint();
         }
@@ -97,6 +100,14 @@ impl Script {
                 let save = move |image: std::sync::Arc<egui::ColorImage>| save_png(&path, &image);
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(save)));
                 self.resume_at = Instant::now() + Duration::from_millis(200);
+            }
+            "stats" => {
+                let mut frames = std::mem::take(&mut self.frames);
+                frames.sort_by(f32::total_cmp);
+                let at = |share: f32| frames.get((frames.len() as f32 * share) as usize).copied().unwrap_or_default();
+                let (half, most, worst) = (at(0.5), at(0.95), frames.last().copied().unwrap_or_default());
+                let memory = super::probe::process::memory_mb().0;
+                println!("stats: {memory:.0} MB, {} frames, {half:.2} / {most:.2} / {worst:.2} ms", frames.len());
             }
             "notify" => self.notify = true,
             "blur" => self.focused = false,

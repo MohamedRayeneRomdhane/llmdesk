@@ -4,33 +4,31 @@ use std::time::SystemTime;
 
 use egui::{Align2, FontId, Frame, Label, Margin, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use llmdesk_core::agents::{Agent, Agents, Entry, Status};
-use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::launch::Kind;
 use llmdesk_core::time;
 
 use crate::app::{Action, Place};
-use crate::command::elided;
 use crate::library::age;
-use crate::sidebar::{HELPER_ROW, agent_row, status_dot};
-use crate::theme::{Motion, Theme};
+use crate::sidebar::status_dot;
+use crate::theme::Theme;
+use crate::widgets::{elided, tokens};
 
 const MARGIN: f32 = 14.0;
+const HELPER_ROW: f32 = 26.0;
 const FEED_ROW: f32 = 38.0;
 /// Enough to follow the team without pushing the feed out of view.
 const TEAM_HEIGHT: f32 = 220.0;
 
 /// `here` tells whether the agent's session runs in one of LLMDesk's panes.
-pub fn show(
-    ui: &mut Ui,
-    agents: &Agents,
-    shown: Option<&Agent>,
-    here: bool,
-    theme: &Theme,
-    motion: Motion,
-) -> Vec<Action> {
+pub fn show(ui: &mut Ui, agents: &Agents, shown: Option<&Agent>, here: bool, theme: &Theme) -> Vec<Action> {
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let Some(agent) = shown else {
-        note(ui, "Select an agent on the left, or a pane with a running agent, to see what it is doing.", theme);
+        note(
+            ui,
+            "Nothing is running in this conversation. Its agents and their steps appear here while they work.",
+            theme,
+        );
         return actions;
     };
     header(ui, agents, agent, here, theme, &mut actions);
@@ -42,7 +40,7 @@ pub fn show(
         let list = ScrollArea::vertical().id_salt("team").max_height(TEAM_HEIGHT).auto_shrink([false, true]);
         list.show_rows(ui, HELPER_ROW, team.len(), |ui, range| {
             for (member, depth) in &team[range] {
-                actions.extend(agent_row(ui, member, *depth, false, theme, motion));
+                actions.extend(helper_row(ui, member, *depth, theme));
             }
         });
         ui.add_space(6.0);
@@ -108,10 +106,10 @@ fn header(ui: &mut Ui, agents: &Agents, agent: &Agent, here: bool, theme: &Theme
             }
         } else if !here && info.kind == Kind::Claude {
             ui.add_space(4.0);
-            let button = ui.button(RichText::new("Continue here in a copy").size(13.0));
-            let hint = "This session runs in another window. The copy leaves it as it is.";
+            let button = ui.button(RichText::new("Open it here").size(13.0));
+            let hint = "It runs in another window. Messages you send from here go to a copy.";
             if button.on_hover_text(hint).clicked() {
-                actions.push(Action::Open(Launch::fork(&info.id, &info.cwd), Place::Tab));
+                actions.push(Action::OpenSession(info.id.clone(), Place::Tab));
             }
         } else if !here {
             ui.label(small("Runs in another window".into()));
@@ -150,19 +148,23 @@ fn feed_row(ui: &mut Ui, at: SystemTime, entry: &Entry, theme: &Theme) {
     }
 }
 
-/// "950", "12k", "1.2M".
-fn tokens(count: u64) -> String {
-    match count {
-        0..1000 => count.to_string(),
-        1000..1_000_000 => format!("{}k", count / 1000),
-        _ => format!("{:.1}M", count as f64 / 1e6),
+/// One member of the team in a single line.
+fn helper_row(ui: &mut Ui, agent: &Agent, depth: usize, theme: &Theme) -> Option<Action> {
+    let info = &agent.info;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), HELPER_ROW), Sense::click());
+    let painter = ui.painter_at(rect);
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect.shrink2(vec2(6.0, 1.0)), 6.0, theme.highlight(0.8));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn token_counts_are_short() {
-        assert_eq!([950, 12_900, 1_240_000].map(super::tokens), ["950", "12k", "1.2M"]);
-    }
+    let (left, center) = (rect.left() + MARGIN + depth as f32 * 14.0, rect.center().y);
+    status_dot(&painter, pos2(left + 4.0, center), agent, theme);
+    let clock = if agent.is_active() { time::short(agent.elapsed()) } else { age(agent.since) };
+    let at = pos2(rect.right() - MARGIN, center);
+    let clock = painter.text(at, Align2::RIGHT_CENTER, clock, FontId::proportional(12.0), theme.dim);
+    let color = if agent.status == Status::Finished { theme.dim } else { theme.text };
+    let title = elided(&painter, &info.title, 12.5, color, clock.left() - left - 26.0);
+    painter.galley(pos2(left + 18.0, center - title.size().y / 2.0), title, color);
+    let role = info.role.as_deref().unwrap_or(info.kind.label());
+    let response = response.on_hover_text(format!("{}\n{role} · {}", info.title, agent.activity()));
+    response.clicked().then(|| Action::ShowAgent(info.id.clone()))
 }

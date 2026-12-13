@@ -1,14 +1,13 @@
 //! Plan limits, read through the official command line tools. Login files are never opened.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde::Deserialize;
 
 use crate::launch::Kind;
 use crate::time::parse_utc;
-use crate::{antigravity, claude, paths};
+use crate::{antigravity, claude, process};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
@@ -82,23 +81,10 @@ fn refresh_claude(work_dir: &Path) -> Result<Usage, String> {
 }
 
 fn run(kind: Kind, work_dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let program: PathBuf = kind.program().ok_or_else(|| format!("{} was not found.", kind.label()))?;
-    let mut command = if paths::is_script(&program) {
-        let mut command = Command::new("cmd.exe");
-        command.arg("/d").arg("/c").arg(&program);
-        command
-    } else {
-        Command::new(&program)
-    };
+    let program = kind.program().ok_or_else(|| format!("{} was not found.", kind.label()))?;
+    let mut command = process::quiet(&program);
     // Otherwise Claude Code creates a memory folder for the work folder.
-    command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
-    command.args(args).current_dir(work_dir).stdin(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1").args(args).current_dir(work_dir);
     let output = command.output().map_err(|error| error.to_string())?;
     if output.status.success() { Ok(output.stdout) } else { Err(format!("{} could not report usage.", kind.label())) }
 }

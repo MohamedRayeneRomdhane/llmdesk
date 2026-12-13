@@ -1,7 +1,8 @@
 # LLMDesk
 
-A light native cockpit for coding agents: Claude Code, Antigravity and plain terminals in one
-window, with a live view of every agent and subagent on the computer. Windows first, written in Rust. Early development.
+A light native app to talk to and manage AI agents: Claude (through Claude Code), Gemini (through
+Antigravity) and local models (through Ollama) in one conversation layout. Projects, workspaces and an overview show
+who works, who needs you and what is done. Windows first, written in Rust. Early development.
 
 ## Run
 
@@ -16,13 +17,17 @@ Everything LLMDesk creates stays in this folder. Settings and open tabs are in `
 
 | | |
 |---|---|
-| Ctrl+K, Ctrl+Shift+P | Search sessions, folders and commands. Ctrl+Enter opens beside the current pane |
-| Ctrl+Shift+T / Ctrl+Shift+W | New terminal / close pane |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab |
-| Alt+Shift+Plus / Alt+Shift+Minus | Split right / down |
-| Alt+Arrows | Move between panes, only while a tab is split |
-| Ctrl+Shift+B | Show or hide the sidebar: running agents, past sessions, usage limits |
-| Ctrl+Shift+A | Show or hide the activity of the selected agent and its team |
+| Enter / Shift+Enter | Send / new line. `/` lists commands, `@` finds files |
+| Esc | Stop the answer |
+| Alt+Y, Alt+A, Alt+N | Allow once, always allow, refuse |
+| Ctrl+M | Model and effort |
+| Ctrl+N / Ctrl+Shift+W | New conversation / close it. Work goes on after closing |
+| Ctrl+K | Search conversations, folders and commands. Ctrl+Enter opens beside the current one |
+| Ctrl+Shift+O | Overview |
+| Ctrl+Shift+T | New terminal |
+| Ctrl+Tab, Ctrl+1 to 9 | Change tabs |
+| Alt+Shift+Plus / Alt+Shift+Minus, Alt+Arrows | Split right / down, move between panes |
+| Ctrl+Shift+B / Ctrl+Shift+A | Show or hide the project list / what the agents are doing |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Text size |
 
 In a terminal: select and Ctrl+C or right-click to copy, right-click to paste, Ctrl+click to open a
@@ -30,12 +35,15 @@ link, Shift+drag to select while a program uses the mouse.
 
 ## What it reads
 
-Everything is read-only, and login files are never opened.
+These files are only read, and login files are never opened. Conversations run through the programs'
+own command lines, which use their own sign-in and keep their own records.
 
 - Claude Code: session status files, transcripts and the cached usage limits. About every ten minutes
   it runs `claude -p /usage`, which costs nothing and calls no model.
 - Antigravity: the conversation list and transcripts, and `agy usage`. Only after you finished its
   first-run setup.
+
+- Ollama: its local address, 127.0.0.1:11434 or `OLLAMA_HOST`.
 
 ## Checks
 

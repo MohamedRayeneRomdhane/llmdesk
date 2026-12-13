@@ -3,8 +3,10 @@
 use egui::{Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Sense, Stroke, TextEdit, vec2};
 use llmdesk_core::launch::Kind;
 
-use crate::app::Action;
+use crate::app::{Action, Page};
+use crate::icons;
 use crate::theme::{Motion, Theme};
+use crate::widgets::{elided, kind_icon, symbol};
 
 #[derive(Clone)]
 pub struct Item {
@@ -12,13 +14,15 @@ pub struct Item {
     pub detail: String,
     /// Shortcut or other short text on the right.
     pub hint: String,
-    pub color: Option<Kind>,
+    kind: Option<Kind>,
+    icon: &'static str,
     pub action: Action,
 }
 
 impl Item {
     pub fn new(title: impl Into<String>, detail: impl Into<String>, action: Action) -> Self {
-        Self { title: title.into(), detail: detail.into(), hint: String::new(), color: None, action }
+        let icon = icon(&action);
+        Self { title: title.into(), detail: detail.into(), hint: String::new(), kind: None, icon, action }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -27,7 +31,7 @@ impl Item {
     }
 
     pub fn kind(mut self, kind: Kind) -> Self {
-        self.color = Some(kind);
+        (self.kind, self.icon) = (Some(kind), kind_icon(kind));
         self
     }
 }
@@ -181,8 +185,8 @@ impl Palette {
                     painter.rect_filled(rect.shrink2(vec2(6.0, 1.0)), 7.0, theme.highlight(1.0));
                 }
                 let (left, right) = (rect.left() + 18.0, rect.right() - 18.0);
-                let color = item.color.map_or(theme.line, |kind| theme.kind(kind));
-                painter.circle_filled(egui::pos2(left + 4.0, rect.center().y), 4.0, color);
+                let color = item.kind.map_or(theme.dim, |kind| theme.kind(kind));
+                symbol(painter, egui::pos2(left + 6.0, rect.center().y), item.icon, 14.0, color);
                 let hint = painter.text(
                     egui::pos2(right, rect.center().y),
                     Align2::RIGHT_CENTER,
@@ -197,8 +201,10 @@ impl Palette {
                     painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
                     end
                 };
-                let end = text(&item.title, 14.0, theme.text, left + 20.0);
-                text(&item.detail, 12.0, theme.dim, end + 10.0);
+                let end = text(&item.title, 14.0, theme.text, left + 24.0);
+                if hint.left() - end > 60.0 {
+                    text(&item.detail, 12.0, theme.dim, end + 10.0);
+                }
             }
         });
         self.scroll = output.state.clamped_offset().y;
@@ -222,17 +228,18 @@ impl Palette {
     }
 }
 
-/// One line of text, cut with an ellipsis when it does not fit.
-pub fn elided(
-    painter: &egui::Painter,
-    text: &str,
-    size: f32,
-    color: Color32,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    painter.layout_job(job)
+fn icon(action: &Action) -> &'static str {
+    match action {
+        Action::NewChat(_) | Action::NewChatElsewhere => icons::ADD,
+        Action::ShowPage(Some(Page::Board)) => icons::GRID,
+        Action::ShowPage(Some(Page::Models)) => icons::CHIP,
+        Action::SelectSpace(_) => icons::LAYERS,
+        Action::BrowseFolder(..) => icons::FOLDER_OPEN,
+        Action::Split(_) => icons::SPLIT,
+        Action::CloseFocusedPane => icons::CLOSE,
+        Action::ToggleSidebar | Action::ToggleActivity => icons::SIDEBAR,
+        _ => icons::SETTINGS,
+    }
 }
 
 /// How well `query` matches, or `None`. Letters must appear in order; starts of words and

@@ -2,17 +2,27 @@
 
 mod activity;
 mod app;
+mod board;
+mod chat;
+mod chats;
 mod command;
 #[cfg(feature = "dev-tools")]
 mod dev;
+mod icons;
 mod layout;
 mod library;
 mod meters;
+mod models;
+mod models_page;
 mod notify;
 mod pane;
+mod rail;
+mod settings_page;
 mod sidebar;
+mod status;
 mod tabs;
 mod theme;
+mod widgets;
 mod window;
 
 use llmdesk_core::paths;

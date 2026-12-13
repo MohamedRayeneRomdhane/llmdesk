@@ -1,18 +1,20 @@
 //! Past sessions and installed programs, read from disk on a background thread.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::SystemTime;
 
 use egui::Context;
 use llmdesk_core::history::{History, SessionInfo};
 use llmdesk_core::launch::Kind;
+use llmdesk_core::paths::same_folder;
 
 type Loaded = (History, Vec<SessionInfo>, Vec<Kind>);
 
 pub struct Library {
     /// Newest first.
     pub sessions: Vec<SessionInfo>,
+    /// Installed shells.
     pub kinds: Vec<Kind>,
     pub loaded: bool,
     index: Option<History>,
@@ -23,7 +25,7 @@ impl Library {
     pub fn new() -> Self {
         Self {
             sessions: Vec::new(),
-            kinds: Kind::ALL.to_vec(),
+            kinds: Kind::SHELLS.to_vec(),
             loaded: false,
             index: Some(History::default()),
             pending: None,
@@ -37,20 +39,22 @@ impl Library {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let sessions = index.refresh();
-            let kinds = Kind::ALL.into_iter().filter(|kind| kind.program().is_some()).collect();
+            let kinds = Kind::SHELLS.into_iter().filter(|kind| kind.program().is_some()).collect();
             let _ = tx.send((index, sessions, kinds));
             ctx.request_repaint();
         });
         self.pending = Some(pending);
     }
 
-    pub fn poll(&mut self) {
-        let Some(pending) = &self.pending else { return };
+    /// Returns whether there is a new list.
+    pub fn poll(&mut self) -> bool {
+        let Some(pending) = &self.pending else { return false };
         match pending.try_recv() {
             Ok((index, sessions, kinds)) => {
                 (self.index, self.sessions, self.kinds) = (Some(index), sessions, kinds);
                 self.loaded = true;
                 self.pending = None;
+                return true;
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -59,6 +63,7 @@ impl Library {
                 self.pending = None;
             }
         }
+        false
     }
 
     /// Folders worth offering: recently used in LLMDesk, then those with past sessions.
@@ -72,11 +77,6 @@ impl Library {
         }
         folders
     }
-}
-
-/// Windows paths differ only in spelling when their case differs.
-pub fn same_folder(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) { a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) } else { a == b }
 }
 
 /// "now", "5m", "3h", "2d", "4w".

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::chat::Choice;
 use crate::launch::{Kind, Launch};
+use crate::organize::Organizer;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -28,6 +30,8 @@ pub struct Settings {
     pub activity_open: bool,
     pub notifications: bool,
     pub default_shell: Kind,
+    /// Who answers in new conversations.
+    pub choice: Choice,
     /// Most recent first.
     pub recent_folders: Vec<PathBuf>,
 }
@@ -42,6 +46,7 @@ impl Default for Settings {
             activity_open: false,
             notifications: true,
             default_shell: Kind::PowerShell,
+            choice: Choice::default(),
             recent_folders: Vec::new(),
         }
     }
@@ -88,14 +93,32 @@ impl<T> Node<T> {
     }
 }
 
+/// A named set of tabs for one line of work.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Space {
+    pub name: String,
+    pub tabs: Vec<Node<Launch>>,
+    pub active: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
-    pub tabs: Vec<Node<Launch>>,
-    pub active: usize,
+    pub spaces: Vec<Space>,
+    pub space: usize,
+    /// Tabs from before there were several workspaces. Only read.
+    #[serde(skip_serializing)]
+    tabs: Vec<Node<Launch>>,
     /// Inner window size in points.
     pub window: Option<(f32, f32)>,
     pub maximized: bool,
+}
+
+impl Workspace {
+    pub fn new(spaces: Vec<Space>, space: usize) -> Self {
+        Self { spaces, space, ..Self::default() }
+    }
 }
 
 pub struct Store {
@@ -125,7 +148,22 @@ impl Store {
     }
 
     pub fn workspace(&self) -> Workspace {
-        if self.is_primary() { self.read("workspace.json") } else { Workspace::default() }
+        let mut workspace: Workspace =
+            if self.is_primary() { self.read("workspace.json") } else { Workspace::default() };
+        if workspace.spaces.is_empty() {
+            let tabs = std::mem::take(&mut workspace.tabs);
+            workspace.spaces.push(Space { name: "Main".into(), tabs, active: 0 });
+        }
+        workspace.space = workspace.space.min(workspace.spaces.len() - 1);
+        workspace
+    }
+
+    pub fn organizer(&self) -> Organizer {
+        self.read("organize.json")
+    }
+
+    pub fn save_organizer(&self, organizer: &Organizer) -> io::Result<()> {
+        self.write("organize.json", organizer)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -166,7 +204,8 @@ mod tests {
         let pane = |kind| Box::new(Node::Pane(Launch::new(kind, "x")));
         let split =
             Node::Split { axis: Axis::Row, ratio: 0.3, first: pane(Kind::Claude), second: pane(Kind::PowerShell) };
-        let saved = Workspace { tabs: vec![split], active: 0, window: Some((900.0, 600.0)), maximized: false };
+        let space = Space { name: "Shop".into(), tabs: vec![split], active: 0 };
+        let saved = Workspace { spaces: vec![space], window: Some((900.0, 600.0)), ..Workspace::default() };
         store.save_workspace(&saved).unwrap();
         assert_eq!(store.workspace(), saved);
     }
@@ -175,12 +214,22 @@ mod tests {
     fn second_window_leaves_the_workspace_alone() {
         let dir = TempDir::new("second");
         let first = Store::open(dir.path().to_owned());
-        first.save_workspace(&Workspace { active: 3, ..Workspace::default() }).unwrap();
+        let space = Space { name: "Mine".into(), ..Space::default() };
+        first.save_workspace(&Workspace { spaces: vec![space], ..Workspace::default() }).unwrap();
         let second = Store::open(dir.path().to_owned());
         assert!(!second.is_primary());
-        assert_eq!(second.workspace(), Workspace::default());
+        assert_eq!(second.workspace().spaces[0].name, "Main");
         second.save_workspace(&Workspace::default()).unwrap();
-        assert_eq!(first.workspace().active, 3);
+        assert_eq!(first.workspace().spaces[0].name, "Mine");
+    }
+
+    #[test]
+    fn tabs_from_before_workspaces_are_kept() {
+        let dir = TempDir::new("old-workspace");
+        let old = r#"{"tabs": [{"pane": {"kind": "cmd", "cwd": "x"}}], "active": 0, "maximized": true}"#;
+        fs::write(dir.path().join("workspace.json"), old).unwrap();
+        let workspace = Store::open(dir.path().to_owned()).workspace();
+        assert_eq!((workspace.spaces[0].tabs.len(), workspace.maximized), (1, true));
     }
 
     #[test]

@@ -1,0 +1,47 @@
+//! Symbols from the icon font that ships with Windows 11 (Windows 10 has the same ones in an older
+//! font). Only code points that exist in both are used.
+
+pub const ADD: &str = "\u{e710}";
+pub const ARCHIVE: &str = "\u{e7b8}";
+pub const ATTACH: &str = "\u{e723}";
+pub const BOLT: &str = "\u{e945}";
+pub const BULB: &str = "\u{ea80}";
+pub const CHAT: &str = "\u{e8bd}";
+pub const CHECK: &str = "\u{e73e}";
+pub const CHEVRON_DOWN: &str = "\u{e70d}";
+pub const CHEVRON_RIGHT: &str = "\u{e76c}";
+pub const CHIP: &str = "\u{e950}";
+pub const CLOSE: &str = "\u{e711}";
+pub const COPY: &str = "\u{e8c8}";
+pub const DELETE: &str = "\u{e74d}";
+pub const DOCUMENT: &str = "\u{e8a5}";
+pub const DONE: &str = "\u{e930}";
+pub const EDIT: &str = "\u{e70f}";
+pub const FOLDER: &str = "\u{e8b7}";
+pub const FOLDER_OPEN: &str = "\u{e838}";
+pub const GLOBE: &str = "\u{e774}";
+pub const GRID: &str = "\u{e8a9}";
+pub const GROUP: &str = "\u{e8ec}";
+pub const HISTORY: &str = "\u{e81c}";
+pub const LAYERS: &str = "\u{e81e}";
+pub const LIST: &str = "\u{ea37}";
+pub const MERGE: &str = "\u{ea3c}";
+pub const MORE: &str = "\u{e712}";
+pub const PEOPLE: &str = "\u{e716}";
+pub const PIN: &str = "\u{e718}";
+pub const PINNED: &str = "\u{e841}";
+pub const PLAY: &str = "\u{e768}";
+pub const REFRESH: &str = "\u{e72c}";
+pub const RENAME: &str = "\u{e8ac}";
+pub const ROBOT: &str = "\u{e99a}";
+pub const SEARCH: &str = "\u{e721}";
+pub const SEND: &str = "\u{e724}";
+pub const SHIELD: &str = "\u{ea18}";
+pub const SETTINGS: &str = "\u{e713}";
+pub const SIDEBAR: &str = "\u{e90c}";
+pub const SPEED: &str = "\u{ec4a}";
+pub const SPLIT: &str = "\u{e90d}";
+pub const TERMINAL: &str = "\u{e756}";
+pub const UNPIN: &str = "\u{e77a}";
+pub const WARNING: &str = "\u{e7ba}";
+pub const WRENCH: &str = "\u{e90f}";

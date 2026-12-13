@@ -159,7 +159,7 @@ impl Probe {
 }
 
 #[cfg(windows)]
-mod process {
+pub mod process {
     use std::mem::{size_of, zeroed};
     use std::time::Duration;
 
@@ -220,7 +220,7 @@ mod process {
 }
 
 #[cfg(not(windows))]
-mod process {
+pub mod process {
     use std::time::Duration;
 
     pub fn age() -> Duration {

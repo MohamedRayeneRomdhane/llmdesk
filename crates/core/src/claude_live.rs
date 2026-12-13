@@ -13,6 +13,7 @@ use crate::agents::{AgentId, Event, Info, Status};
 use crate::claude::{self, Live};
 use crate::follow::Follower;
 use crate::launch::Kind;
+use crate::models::Effort;
 use crate::paths;
 use crate::time::parse_utc;
 
@@ -264,6 +265,7 @@ fn parse(line: &str, id: &AgentId, out: &mut Vec<Event>) {
         timestamp: Option<String>,
         #[serde(default)]
         is_meta: bool,
+        effort: Option<String>,
         message: Option<Message>,
     }
     #[derive(Deserialize)]
@@ -294,7 +296,8 @@ fn parse(line: &str, id: &AgentId, out: &mut Vec<Event>) {
         && model != "<synthetic>"
     {
         let tokens = t.input_tokens + t.cache_creation_input_tokens + t.cache_read_input_tokens + t.output_tokens;
-        out.push(Event::Context { id: id(), model, tokens });
+        let effort = record.effort.as_deref().and_then(Effort::parse);
+        out.push(Event::Context { id: id(), model, effort, tokens });
     }
     let text = |text: &str| if assistant { reply(id(), text, at) } else { prompt(id(), text, at) };
     match message.content {
@@ -409,8 +412,13 @@ mod tests {
     #[test]
     fn counts_the_whole_conversation_as_context() {
         let usage = json!({"input_tokens": 2, "cache_read_input_tokens": 100, "output_tokens": 8});
-        let events = parsed(json!({"type": "assistant", "message": {"model": "m", "usage": usage, "content": []}}));
-        assert_eq!(events, [Event::Context { id: "s".into(), model: "m".into(), tokens: 110 }]);
+        let events = parsed(
+            json!({"type": "assistant", "effort": "xhigh", "message": {"model": "m", "usage": usage, "content": []}}),
+        );
+        assert_eq!(
+            events,
+            [Event::Context { id: "s".into(), model: "m".into(), effort: Some(Effort::XHigh), tokens: 110 }]
+        );
     }
 
     /// A whole session on disk: subagent starts, works, spawns another, finishes, session ends.

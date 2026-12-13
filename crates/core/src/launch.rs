@@ -11,6 +11,8 @@ use crate::{claude, paths};
 pub enum Kind {
     Claude,
     Antigravity,
+    /// Models on this computer. Only in conversations, not in a terminal.
+    Ollama,
     PowerShell,
     GitBash,
     Cmd,
@@ -18,12 +20,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 6] = [Self::Claude, Self::Antigravity, Self::PowerShell, Self::GitBash, Self::Cmd, Self::Wsl];
+    pub const SHELLS: [Self; 4] = [Self::PowerShell, Self::GitBash, Self::Cmd, Self::Wsl];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::Antigravity => "Antigravity",
+            Self::Ollama => "Local model",
             Self::PowerShell => "PowerShell",
             Self::GitBash => "Git Bash",
             Self::Cmd => "Command Prompt",
@@ -33,13 +36,14 @@ impl Kind {
 
     /// Agents do work that closing the pane would interrupt.
     pub fn is_agent(self) -> bool {
-        matches!(self, Self::Claude | Self::Antigravity)
+        matches!(self, Self::Claude | Self::Antigravity | Self::Ollama)
     }
 
     pub fn program(self) -> Option<PathBuf> {
         match self {
             Self::Claude => paths::find_program("claude"),
             Self::Antigravity => paths::find_program("agy"),
+            Self::Ollama => None,
             Self::PowerShell => paths::find_program("pwsh").or_else(|| paths::find_program("powershell")),
             Self::GitBash => git_bash(),
             Self::Cmd => paths::find_program("cmd"),
@@ -69,6 +73,9 @@ pub struct Launch {
     /// Set once the pane has run, so the next start continues instead of beginning again.
     #[serde(default)]
     pub started: bool,
+    /// Show this conversation instead of a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 pub struct Command {
@@ -79,12 +86,28 @@ pub struct Command {
 impl Launch {
     pub fn new(kind: Kind, cwd: impl Into<PathBuf>) -> Self {
         let session = (kind == Kind::Claude).then(new_uuid);
-        Self { kind, cwd: cwd.into(), session, fork_of: None, started: false }
+        Self { kind, cwd: cwd.into(), session, fork_of: None, started: false, chat: None }
     }
 
     pub fn resume(session: &SessionInfo) -> Self {
         let session_id = Some(session.id.clone());
-        Self { kind: session.kind, cwd: session.cwd.clone(), session: session_id, fork_of: None, started: true }
+        Self {
+            kind: session.kind,
+            cwd: session.cwd.clone(),
+            session: session_id,
+            fork_of: None,
+            started: true,
+            chat: None,
+        }
+    }
+
+    pub fn chat(id: &str, kind: Kind, cwd: &Path) -> Self {
+        Self { chat: Some(id.to_owned()), session: None, ..Self::new(kind, cwd) }
+    }
+
+    /// An earlier session, in a terminal.
+    pub fn continued(kind: Kind, session: &str, cwd: &Path) -> Self {
+        Self { session: Some(session.to_owned()), started: true, ..Self::new(kind, cwd) }
     }
 
     /// Only Claude Code can continue in a copy.
@@ -145,7 +168,7 @@ fn wrap_script(program: &Path, args: Vec<String>) -> Command {
     }
 }
 
-fn new_uuid() -> String {
+pub(crate) fn new_uuid() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the operating system provides random numbers");
     // Version 4, variant 1.

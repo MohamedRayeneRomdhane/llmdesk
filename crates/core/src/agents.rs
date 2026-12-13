@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use crate::launch::Kind;
+use crate::models::Effort;
 
 /// A session id, or `session/agent` for a subagent.
 pub type AgentId = String;
@@ -77,6 +78,7 @@ pub enum Event {
     Context {
         id: AgentId,
         model: String,
+        effort: Option<Effort>,
         tokens: u64,
     },
     Gone(AgentId),
@@ -97,6 +99,7 @@ pub struct Agent {
     /// When the status last changed.
     pub since: SystemTime,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub context_tokens: u64,
     /// Newest first.
     pub feed: VecDeque<(SystemTime, Entry)>,
@@ -185,6 +188,7 @@ impl Agents {
                             status: Status::Idle,
                             since,
                             model: None,
+                            effort: None,
                             context_tokens: 0,
                             feed: VecDeque::new(),
                             running: Vec::new(),
@@ -232,9 +236,9 @@ impl Agents {
             Event::Prompt { id, text, at } => self.find(&id)?.log(at, Entry::Prompt(text)),
             Event::Reply { id, text, at } => self.find(&id)?.log(at, Entry::Reply(text)),
             Event::Message { from, to, text, at } => self.find(&from)?.log(at, Entry::Message { to, text }),
-            Event::Context { id, model, tokens } => {
+            Event::Context { id, model, effort, tokens } => {
                 let agent = self.find(&id)?;
-                (agent.model, agent.context_tokens) = (Some(model), tokens);
+                (agent.model, agent.effort, agent.context_tokens) = (Some(model), effort, tokens);
                 None
             }
         }

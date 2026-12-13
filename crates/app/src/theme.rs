@@ -5,6 +5,7 @@ use egui::epaint::text::{FallbackRequest, FontInsert, FontPriority, InsertFontFa
 use egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Stroke, TextStyle};
 use llmdesk_core::launch::Kind;
 use llmdesk_core::store;
+use llmdesk_rich::{BOLD, ICONS, Palette};
 use llmdesk_term::Scheme;
 
 /// Colours of everything around the terminals.
@@ -20,10 +21,18 @@ pub struct Theme {
     pub dim: Color32,
     pub accent: Color32,
     pub danger: Color32,
+    /// Finished, added, fits.
+    pub good: Color32,
+    /// Conversations and pages.
+    pub surface: Color32,
+    /// What the user wrote.
+    pub bubble: Color32,
     claude: Color32,
     antigravity: Color32,
+    local: Color32,
     shell: Color32,
     pub terminal: &'static Scheme,
+    pub rich: &'static Palette,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -39,10 +48,29 @@ static DARK: Theme = Theme {
     dim: hex(0x979dab),
     accent: hex(0xe9b872),
     danger: hex(0xe8818a),
+    good: hex(0x8cc98f),
+    surface: hex(0x14161b),
+    bubble: hex(0x262a34),
     claude: hex(0xe08a6b),
     antigravity: hex(0x7cb3ee),
+    local: hex(0x7fcfae),
     shell: hex(0x8a91a0),
     terminal: &llmdesk_term::DARK,
+    rich: &DARK_TEXT,
+};
+
+static DARK_TEXT: Palette = Palette {
+    text: hex(0xe3e5ea),
+    dim: hex(0x979dab),
+    link: hex(0x8fbdf2),
+    line: hex(0x2e323b),
+    well: hex(0x1d2027),
+    keyword: hex(0xe0948a),
+    string: hex(0x9fcf9a),
+    number: hex(0xe5bd7d),
+    comment: hex(0x8d94a4),
+    function: hex(0x8fbdf2),
+    type_name: hex(0x7fcfc4),
 };
 
 static LIGHT: Theme = Theme {
@@ -54,10 +82,29 @@ static LIGHT: Theme = Theme {
     dim: hex(0x62666f),
     accent: hex(0xa05a08),
     danger: hex(0xb3303b),
+    good: hex(0x2b6e38),
+    surface: hex(0xfaf9f5),
+    bubble: hex(0xe9e5da),
     claude: hex(0xa5461f),
     antigravity: hex(0x1f62ab),
+    local: hex(0x1a6b52),
     shell: hex(0x6b707b),
     terminal: &llmdesk_term::LIGHT,
+    rich: &LIGHT_TEXT,
+};
+
+static LIGHT_TEXT: Palette = Palette {
+    text: hex(0x2b2e36),
+    dim: hex(0x62666f),
+    link: hex(0x1f62ab),
+    line: hex(0xdad6cb),
+    well: hex(0xf1eee6),
+    keyword: hex(0xa5321f),
+    string: hex(0x2b6e38),
+    number: hex(0x8a5200),
+    comment: hex(0x62666f),
+    function: hex(0x1f62ab),
+    type_name: hex(0x17675f),
 };
 
 impl Theme {
@@ -72,6 +119,7 @@ impl Theme {
         match kind {
             Kind::Claude => self.claude,
             Kind::Antigravity => self.antigravity,
+            Kind::Ollama => self.local,
             _ => self.shell,
         }
     }
@@ -92,6 +140,7 @@ impl Theme {
             visuals.window_corner_radius = CornerRadius::same(10);
             visuals.menu_corner_radius = CornerRadius::same(8);
             visuals.extreme_bg_color = self.terminal.background;
+            visuals.text_edit_bg_color = Some(self.highlight(0.6));
             visuals.selection.bg_fill = self.accent.gamma_multiply(0.30);
             visuals.selection.stroke = Stroke::new(1.0, self.text);
             visuals.override_text_color = Some(self.text);
@@ -110,6 +159,8 @@ impl Theme {
                 widget.corner_radius = CornerRadius::same(6);
                 widget.expansion = 0.0;
             }
+            // Empty checkboxes and slider rails need more than buttons with a label.
+            widgets.inactive.bg_fill = self.highlight(1.8);
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.text_styles = [
@@ -158,12 +209,24 @@ pub fn install_fonts(ctx: &Context) {
     for (family, candidates) in [
         (FontFamily::Proportional, ["segoeui.ttf", "tahoma.ttf"]),
         (FontFamily::Monospace, ["CascadiaMono.ttf", "consola.ttf"]),
+        (FontFamily::Name(BOLD.into()), ["seguisb.ttf", "tahomabd.ttf"]),
+        (FontFamily::Name(ICONS.into()), ["SegoeIcons.ttf", "segmdl2.ttf"]),
     ] {
         let found = candidates.iter().find_map(|name| Some((*name, std::fs::read(fonts_dir().join(name)).ok()?)));
         if let Some((name, bytes)) = found {
-            fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            let mut data = FontData::from_owned(bytes);
+            if name == "CascadiaMono.ttf" {
+                // Its regular weight looks bold next to Segoe UI.
+                data.tweak.coords.push(b"wght", 350.0);
+            }
+            fonts.font_data.insert(name.into(), Arc::new(data));
             fonts.families.insert(family, vec![name.into()]);
         }
+    }
+    // A family without fonts would end the program when used.
+    let normal = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for name in [BOLD, ICONS] {
+        fonts.families.entry(FontFamily::Name(name.into())).or_insert_with(|| normal.clone());
     }
     ctx.set_fonts(fonts);
     // Loaded only when a character needs it: agent interfaces use many symbols, shells hardly any.
@@ -194,12 +257,19 @@ mod tests {
             0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
         };
         for theme in [&DARK, &LIGHT] {
-            for background in [theme.chrome, theme.raised] {
-                for text in [theme.text, theme.dim, theme.accent, theme.danger, theme.claude, theme.antigravity] {
+            for background in [theme.chrome, theme.raised, theme.surface] {
+                let providers = [theme.claude, theme.antigravity, theme.local];
+                for text in [theme.text, theme.dim, theme.accent, theme.danger, theme.good].into_iter().chain(providers)
+                {
                     let (a, b) = (luminance(text), luminance(background));
                     let contrast = f32::max(a / b, b / a);
                     assert!(contrast >= 4.5, "{text:?} on {background:?} is {contrast:.1}");
                 }
+            }
+            let code = theme.rich;
+            for text in [code.text, code.dim, code.link, code.keyword, code.string, code.number, code.comment] {
+                let (a, b) = (luminance(text), luminance(code.well));
+                assert!(f32::max(a / b, b / a) >= 4.5, "{text:?} in code");
             }
         }
     }

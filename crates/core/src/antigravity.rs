@@ -13,6 +13,7 @@ use crate::claude_live::clip;
 use crate::follow::Follower;
 use crate::history::SessionInfo;
 use crate::launch::Kind;
+use crate::models::split_effort;
 use crate::time::parse_utc;
 use crate::{paths, sqlite};
 
@@ -248,7 +249,8 @@ fn parse(line: &str, id: &AgentId, open_calls: &mut Vec<String>, out: &mut Vec<E
 
     if let Some(model) = record.model {
         let tokens = record.input_tokens + record.cache_read_tokens + record.output_tokens;
-        out.push(Event::Context { id: id.clone(), model, tokens });
+        let (name, effort) = split_effort(&model);
+        out.push(Event::Context { id: id.clone(), model: name.to_owned(), effort, tokens });
     }
     match record.kind.as_str() {
         "USER_INPUT" => {

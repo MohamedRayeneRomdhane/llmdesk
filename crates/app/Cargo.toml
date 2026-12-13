@@ -11,9 +11,11 @@ dev-tools = ["dep:png"]
 
 [dependencies]
 llmdesk-core.workspace = true
+llmdesk-rich.workspace = true
 llmdesk-term.workspace = true
 eframe = { workspace = true, features = ["clipboard", "glow", "links", "system_fonts"] }
 egui.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 png = { version = "0.18", optional = true }
 raw-window-handle = "0.6"
 rfd = "0.18"

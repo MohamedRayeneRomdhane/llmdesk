@@ -1,13 +1,85 @@
+//! What a tab can show: a conversation or a terminal.
+
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use egui::Context;
 use llmdesk_core::agents::Info;
 use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::paths::same_folder;
 use llmdesk_core::{claude, paths};
 use llmdesk_term::{Session, SpawnOptions, TerminalView};
 
-use crate::library::same_folder;
+use crate::chat::ChatView;
+
+pub enum Pane {
+    Chat(Box<ChatPane>),
+    Terminal(Box<Terminal>),
+}
+
+pub struct ChatPane {
+    /// The conversation or earlier session.
+    pub id: String,
+    pub kind: Kind,
+    pub cwd: PathBuf,
+    pub view: ChatView,
+}
+
+impl Pane {
+    pub fn new(launch: Launch, font_size: f32) -> Self {
+        match launch.chat {
+            Some(id) => {
+                Self::Chat(Box::new(ChatPane { id, kind: launch.kind, cwd: launch.cwd, view: ChatView::default() }))
+            }
+            None => Self::Terminal(Box::new(Terminal::new(launch, font_size))),
+        }
+    }
+
+    /// What to save, to open the same again.
+    pub fn launch(&self) -> Launch {
+        match self {
+            Self::Chat(chat) => Launch::chat(&chat.id, chat.kind, &chat.cwd),
+            Self::Terminal(terminal) => terminal.launch.clone(),
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Chat(chat) => chat.kind,
+            Self::Terminal(terminal) => terminal.launch.kind,
+        }
+    }
+
+    pub fn cwd(&self) -> &Path {
+        match self {
+            Self::Chat(chat) => &chat.cwd,
+            Self::Terminal(terminal) => &terminal.launch.cwd,
+        }
+    }
+
+    /// The conversation or session inside, if it has one.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Chat(chat) => Some(&chat.id),
+            Self::Terminal(terminal) => terminal.launch.session.as_deref(),
+        }
+    }
+
+    pub fn chat(&mut self) -> Option<&mut ChatPane> {
+        match self {
+            Self::Chat(chat) => Some(chat),
+            Self::Terminal(_) => None,
+        }
+    }
+
+    pub fn terminal(&mut self) -> Option<&mut Terminal> {
+        match self {
+            Self::Chat(_) => None,
+            Self::Terminal(terminal) => Some(terminal),
+        }
+    }
+}
 
 enum State {
     /// Restored or new, not started yet. Panes start when first shown.
@@ -20,15 +92,13 @@ enum State {
     Failed(String),
 }
 
-pub struct Pane {
+pub struct Terminal {
     pub launch: Launch,
     pub view: TerminalView,
-    /// Rang its bell while the user was looking elsewhere.
-    pub attention: bool,
     state: State,
 }
 
-impl Pane {
+impl Terminal {
     pub fn new(launch: Launch, font_size: f32) -> Self {
         let mut view = TerminalView::new(font_size);
         // With an image on the clipboard, agents read it themselves when asked to paste.
@@ -37,7 +107,7 @@ impl Pane {
             Kind::Antigravity => b"\x16",
             _ => b"",
         };
-        Self { launch, view, attention: false, state: State::Waiting }
+        Self { launch, view, state: State::Waiting }
     }
 
     /// Starts the program if needed. Creating a pseudo console takes around 100 ms, so it
@@ -172,7 +242,7 @@ mod tests {
 
     #[test]
     fn unstarted_panes_are_named_after_their_folder() {
-        let pane = Pane::new(Launch::new(Kind::PowerShell, "projects/shop"), 14.0);
+        let pane = Terminal::new(Launch::new(Kind::PowerShell, "projects/shop"), 14.0);
         assert_eq!(pane.default_title(), "PowerShell · shop");
         assert!(!pane.is_working_agent() && !pane.should_close());
     }

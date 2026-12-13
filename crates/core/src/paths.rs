@@ -66,6 +66,11 @@ pub fn normalize(path: &str) -> PathBuf {
     text.into()
 }
 
+/// Windows paths differ only in spelling when their case differs.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) { a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) } else { a == b }
+}
+
 /// Last folder name, or the whole path for a drive root.
 pub fn short_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())

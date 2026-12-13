@@ -4,18 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
-use egui::{Align2, Context, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Context, FontId, Sense, Ui, pos2, vec2};
 use llmdesk_core::launch::Kind;
 use llmdesk_core::time;
-use llmdesk_core::usage::{self, Usage};
+use llmdesk_core::usage::{self, Limit, Usage};
 
-use crate::command::elided;
 use crate::library::age;
-use crate::theme::{Motion, Theme};
+use crate::theme::Theme;
+use crate::widgets::{kind_icon, ring, symbol};
 
 /// Limits move slowly, and each check starts the provider's program for a second or two.
 const EVERY: Duration = Duration::from_secs(10 * 60);
-const ROW: f32 = 34.0;
 
 struct Meter {
     kind: Kind,
@@ -60,68 +59,89 @@ impl Meters {
         self.list.iter_mut().for_each(|meter| meter.refresh(ctx, &self.work_dir, true));
     }
 
-    /// Height to reserve at the bottom of the sidebar.
-    pub fn height(&self) -> f32 {
-        let rows: usize = self.list.iter().flat_map(|meter| &meter.usage).map(|usage| usage.limits.len()).sum();
-        if rows == 0 { 0.0 } else { rows as f32 * ROW + 14.0 }
+    /// Fresh numbers that a running conversation brought along.
+    pub fn report(&mut self, kind: Kind, limits: Vec<(String, f32, Option<SystemTime>)>) {
+        let Some(meter) = self.list.iter_mut().find(|meter| meter.kind == kind) else { return };
+        for (label, used, resets) in limits {
+            let usage = meter.usage.get_or_insert_with(|| Usage { limits: Vec::new(), at: SystemTime::now() });
+            usage.at = SystemTime::now();
+            match usage.limits.iter_mut().find(|limit| limit.label == label) {
+                Some(limit) => (limit.used, limit.resets) = (used, resets),
+                None => usage.limits.push(Limit { label, used, resets }),
+            }
+        }
     }
 
-    /// Returns whether the user asked for fresh numbers.
-    pub fn show(&self, ui: &mut Ui, theme: &Theme, motion: Motion) -> bool {
-        let area = ui.available_rect_before_wrap();
-        ui.painter().hline(area.x_range().shrink(14.0), area.top(), Stroke::new(1.0, theme.line));
-        ui.add_space(8.0);
+    pub fn limits(&self, kind: Kind) -> &[Limit] {
+        let meter = self.list.iter().find(|meter| meter.kind == kind);
+        meter.and_then(|meter| meter.usage.as_ref()).map_or(&[], |usage| &usage.limits)
+    }
+
+    /// When the numbers were read, or why there are none.
+    pub fn state(&self, kind: Kind) -> String {
+        self.list.iter().find(|meter| meter.kind == kind).map(Meter::state).unwrap_or_default()
+    }
+
+    pub fn rail_height(&self) -> f32 {
+        self.list.iter().filter(|meter| meter.most_used().is_some()).count() as f32 * RING
+    }
+
+    /// The fullest limit of each plan. Returns whether the user asked for fresh numbers.
+    pub fn show_rings(&self, ui: &mut Ui, theme: &Theme) -> bool {
         let mut clicked = false;
         for meter in &self.list {
-            for limit in meter.usage.iter().flat_map(|usage| &usage.limits) {
-                clicked |= meter.row(ui, limit, theme, motion);
+            let Some(most) = meter.most_used() else { continue };
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), RING), Sense::click());
+            let share = used_now(most) / 100.0;
+            let color = if share >= 0.9 { theme.danger } else { theme.kind(meter.kind) };
+            let center = rect.center() - vec2(0.0, 6.0);
+            if response.hovered() {
+                ui.painter().rect_filled(rect.shrink2(vec2(5.0, 1.0)), 9.0, theme.highlight(0.6));
             }
+            ring(ui.painter(), center, 12.0, share, color, theme);
+            symbol(ui.painter(), center, kind_icon(meter.kind), 11.0, theme.kind(meter.kind));
+            let at = pos2(center.x, rect.bottom() - 9.0);
+            let text = format!("{:.0}%", share * 100.0);
+            ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(11.0), theme.dim);
+            let lines = meter.usage.iter().flat_map(|usage| &usage.limits).map(describe);
+            let mut hint = format!("{} plan\n", meter.kind.label());
+            lines.for_each(|line| hint += &format!("{line}\n"));
+            clicked |= response.on_hover_text(hint + &meter.state()).clicked();
         }
         clicked
     }
 }
 
+const RING: f32 = 50.0;
+
+/// A limit whose reset has passed since the last check starts over.
+pub fn used_now(limit: &Limit) -> f32 {
+    if limit.resets.is_some_and(|at| at < SystemTime::now()) { 0.0 } else { limit.used }
+}
+
+/// "5 hours: 37% used, starts over in 2h".
+pub fn describe(limit: &Limit) -> String {
+    let remaining = limit.resets.and_then(|at| at.duration_since(SystemTime::now()).ok());
+    let resets = remaining.map(|left| format!(", starts over in {}", time::short(left))).unwrap_or_default();
+    format!("{}: {:.0}% used{resets}", limit.label, used_now(limit))
+}
+
 impl Meter {
-    fn row(&self, ui: &mut Ui, limit: &usage::Limit, theme: &Theme, motion: Motion) -> bool {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        let painter = ui.painter_at(rect);
-        let hover = motion.toggle(ui.ctx(), response.id, response.hovered());
-        painter.rect_filled(rect.shrink2(vec2(6.0, 1.0)), 6.0, theme.highlight(hover * 0.6));
+    fn most_used(&self) -> Option<&Limit> {
+        let limits = self.usage.iter().flat_map(|usage| &usage.limits);
+        limits.max_by(|a, b| used_now(a).total_cmp(&used_now(b)))
+    }
 
-        let (left, right, line) = (rect.left() + 14.0, rect.right() - 14.0, rect.top() + 11.0);
-        let remaining = limit.resets.and_then(|at| at.duration_since(SystemTime::now()).ok());
-        // A limit whose reset has passed since the last check starts over.
-        let used = if limit.resets.is_some() && remaining.is_none() { 0.0 } else { limit.used };
-        let nearly_gone = used >= 90.0;
-        let value = painter.text(
-            pos2(right, line),
-            Align2::RIGHT_CENTER,
-            format!("{used:.0}%"),
-            FontId::proportional(12.0),
-            if nearly_gone { theme.danger } else { theme.text },
-        );
-        let label = elided(&painter, &limit.label, 12.0, theme.dim, value.left() - 8.0 - left);
-        painter.galley(pos2(left, line - label.size().y / 2.0), label, theme.dim);
-
-        let track = Rect::from_min_max(pos2(left, rect.bottom() - 11.0), pos2(right, rect.bottom() - 7.0));
-        painter.rect_filled(track, 2.0, theme.highlight(1.2));
-        let filled = motion.slide(ui.ctx(), response.id.with("fill"), used / 100.0);
-        if filled > 0.0 {
-            let end = track.left() + (track.width() * filled).max(4.0);
-            let color = if nearly_gone { theme.danger } else { theme.kind(self.kind) };
-            painter.rect_filled(track.with_max_x(end), 2.0, color);
-        }
-
-        let resets = remaining.map(|time| format!("Starts over in {}. ", time::short(time))).unwrap_or_default();
-        let checked = match (&self.pending, &self.error, &self.usage) {
+    fn state(&self) -> String {
+        match (&self.pending, &self.error, &self.usage) {
             (Some(_), ..) => "Checking now…".to_owned(),
             (None, Some(error), _) => format!("{error} Click to try again."),
-            (None, None, usage) => match usage.as_ref().map(|usage| age(usage.at)).as_deref() {
-                None | Some("now") => "Checked just now.".to_owned(),
-                Some(ago) => format!("Checked {ago} ago. Click to check again."),
+            (None, None, None) => String::new(),
+            (None, None, Some(usage)) => match age(usage.at).as_str() {
+                "now" => "Checked just now.".to_owned(),
+                ago => format!("Checked {ago} ago. Click to check again."),
             },
-        };
-        response.on_hover_text(resets + &checked).clicked()
+        }
     }
 
     fn refresh(&mut self, ctx: &Context, work_dir: &Path, forced: bool) {

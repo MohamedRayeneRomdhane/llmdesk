@@ -2,11 +2,17 @@
 
 pub mod agents;
 mod antigravity;
+pub mod chat;
 pub mod claude;
 mod claude_live;
+pub mod files;
 mod follow;
+pub mod hardware;
 pub mod history;
 pub mod launch;
+pub mod models;
+pub mod ollama;
+pub mod organize;
 pub mod paths;
 mod process;
 mod sqlite;

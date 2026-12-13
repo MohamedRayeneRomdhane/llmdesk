@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use egui::{Context, RawInput};
 use llmdesk_core::launch::{Kind, Launch};
-use llmdesk_core::store::{Node, Workspace};
+use llmdesk_core::store::{Node, Space, Workspace};
 
 use crate::app::App;
+use crate::pane::Pane;
 
 #[derive(Default)]
 pub struct Dev {
@@ -45,7 +46,9 @@ impl Dev {
         }
         if dev.probe.is_some() {
             let launch = || Node::Pane(Launch::new(Kind::Cmd, std::env::temp_dir()));
-            workspace = Workspace { tabs: (0..tabs).map(|_| launch()).collect(), ..Workspace::default() };
+            let tabs = (0..tabs).map(|_| launch()).collect();
+            let space = Space { name: "Main".into(), tabs, active: 0 };
+            workspace = Workspace::new(vec![space], 0);
         }
         (dev, workspace)
     }
@@ -92,13 +95,13 @@ pub fn after_frame(app: &mut App, ctx: &Context, frame: &eframe::Frame) {
     if let Some(mut probe) = app.dev.probe.take() {
         app.start_all_panes(ctx);
         let cpu = frame.info().cpu_usage;
-        if let Some(pane) = app.focused_pane() {
+        if let Some(pane) = app.focused_pane().and_then(Pane::terminal) {
             probe.frame(ctx, pane.session(), pane.view.stats(), cpu);
         }
         app.dev.probe = Some(probe);
     }
     if let Some(mut script) = app.dev.script.take() {
-        script.after_frame(ctx, || app.visible_text());
+        script.after_frame(ctx, frame.info().cpu_usage, || app.visible_text());
         if std::mem::take(&mut script.notify) {
             app.test_notification(ctx);
         }
