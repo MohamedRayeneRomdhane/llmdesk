@@ -55,11 +55,13 @@ pub fn warning(name: &str, limit: &Limit, warned: &mut Vec<Warned>, now: SystemT
     let resets = limit.resets.filter(|at| *at > now)?;
     let left = short(resets.duration_since(now).unwrap_or_default());
     let label = limit.label.to_lowercase();
+    // Some labels name the provider already.
+    let title = if label.contains(&name.to_lowercase()) { limit.label.clone() } else { format!("{name}, {label}") };
     let (what, text) = if used >= 80.0 {
-        ("full", format!("{used:.0}% of your {name} limit for {label} is used. It starts over in {left}."))
+        ("full", format!("{title}: {used:.0}% is used. It starts over in {left}."))
     } else {
         let end = short(limit.runs_out(now).filter(|_| used >= 50.0)?);
-        ("pace", format!("At this pace your {name} limit for {label} is used up in {end}. It starts over in {left}."))
+        ("pace", format!("{title}: at this pace it is used up in {end}. It starts over in {left}."))
     };
     // Providers report the same time with small differences.
     let window = limit.window.unwrap_or(FIVE_HOURS) / 2;
@@ -256,11 +258,12 @@ mod tests {
         assert_eq!(warning("Claude", &limit(40.0, hour), &mut warned, now), None);
         // Half of it in the first hour.
         let text = warning("Claude", &limit(60.0, hour * 4), &mut warned, now).unwrap();
-        assert!(text.starts_with("At this pace your Claude limit for 5 hours"), "{text}");
+        assert!(text.starts_with("Claude, 5 hours: at this pace it is used up in"), "{text}");
         let text = warning("Claude", &limit(81.0, hour * 4), &mut warned, now).unwrap();
-        assert!(text.starts_with("81% of your Claude limit for 5 hours is used."), "{text}");
+        assert!(text.starts_with("Claude, 5 hours: 81% is used."), "{text}");
         assert_eq!(warning("Claude", &limit(95.0, hour * 4 + hour / 60), &mut warned, now), None);
-        assert!(warning("Gemini", &limit(95.0, hour * 4), &mut warned, now).is_some());
+        let named = Limit { label: "Gemini, week".into(), ..limit(95.0, hour * 4) };
+        assert!(warning("Gemini", &named, &mut warned, now).unwrap().starts_with("Gemini, week: 95%"));
         let later = now + hour * 5;
         let next = Limit { resets: Some(later + hour * 4), ..limit(85.0, hour) };
         assert!(warning("Claude", &next, &mut warned, later).is_some());

@@ -363,7 +363,7 @@ impl App {
         }
         ctx.request_repaint_after(left);
         let area = egui::Area::new(Id::unique("toast")).order(Order::Foreground).interactable(false);
-        area.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -110.0)).show(ctx, |ui| {
+        area.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -200.0)).show(ctx, |ui| {
             let frame = Frame::new().fill(self.theme.raised).stroke(Stroke::new(1.0, self.theme.line));
             frame.corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.set_max_width(460.0);

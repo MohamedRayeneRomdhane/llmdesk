@@ -8,9 +8,13 @@ the Antigravity CLI) and local models (through Ollama).
 - **One layout for everything.** Switch between Claude, Gemini and a local model in the middle of a conversation.
   Markdown, code colours, formulas, pictures and file attachments work with all of them.
 - **Organised.** Projects, workspaces, tabs and splits. The overview shows who works, who needs you and what is done.
+- **You keep control.** See every file an assistant changed and keep or undo it one by one. Let a conversation work in a
+  copy of the project and merge the result when you like it.
+- **Several opinions.** Ask up to four models the same thing, with the answers side by side.
+- **Less typing.** Saved prompts with blanks to fill in, and tasks that start on their own.
 - **Everything beside the conversation.** Files with an editor, terminals, and one page for skills, MCP servers and
   agent definitions. What the agents are doing, step by step.
-- **No surprises with limits.** Click the usage ring at the bottom left to see what is left of each plan, whether it
+- **No surprises with limits.** LLMDesk warns you at 80%, or when the pace is too high. Click the usage ring at the bottom left to see what is left of each plan, whether it
   will last at this pace, and which models and projects used the tokens.
 - **An office.** The same agents as small people whose real work you can watch.
 - **Light.** Opens in about a quarter of a second, uses about 115 MB and next to no processor time while idle.
@@ -41,12 +45,13 @@ checksum beside the zip first.
 
 | | |
 |---|---|
-| Enter / Shift+Enter | Send / new line. `/` lists commands, `@` finds files |
+| Enter / Shift+Enter | Send / new line. `/` lists your prompts and commands, `@` finds files |
 | Esc | Stop the answer |
 | Alt+Y, Alt+A, Alt+N | Allow once, always allow, refuse |
-| Ctrl+M | Model and effort |
+| Tab | In a saved prompt: go to the next blank |
+| Ctrl+M | Model and effort. Ctrl+click asks several models at once |
 | Ctrl+N / Ctrl+Shift+W | New conversation / close it. Work goes on after closing |
-| Ctrl+K | Search conversations, folders and commands. Ctrl+Enter opens beside the current one |
+| Ctrl+K | Search conversations and what was said in them, folders and commands. Ctrl+Enter opens beside the current one |
 | Ctrl+Shift+O | Overview |
 | Ctrl+Shift+F | Office |
 | Ctrl+Shift+E | Files of the project. Drag one onto a conversation to add it, Ctrl+click opens it in its own tab |
@@ -62,6 +67,17 @@ files, terminals, people in the office. Drag tabs to sort them.
 
 In a terminal: select and Ctrl+C to copy, Ctrl+V to paste, Ctrl+click to open a link. Hold Shift to select or to open
 the menu while a program uses the mouse.
+
+## Changes, copies and tasks
+
+- **Review.** When an assistant is done, a line above the message box tells how many files it changed. *Undo* takes back
+  only what the assistant wrote, so your own edits elsewhere in the file stay. If the same lines changed since, the file
+  is left alone. Changes made by commands, such as a formatter, are not listed.
+- **Copies.** In the folder menu of a new conversation, choose *Work in a copy of the project*. That is a Git worktree
+  with a branch of its own, made from your last commit. *Merge into the project* commits the work and merges it into the
+  branch you are on. Nothing is merged if both sides changed the same lines. Removing a copy never loses work: what is not merged
+  stays in its branch.
+- **Scheduled tasks** are on the Tools page. They only run while LLMDesk is open, and catch up on the same day.
 
 ## The office
 
@@ -84,7 +100,8 @@ cargo build --release
 ```
 
 In a checkout, everything LLMDesk creates stays in this folder, with settings and open tabs in `.local\data`.
-`scripts\package.ps1` builds the zip, and needs Python for the list of licences.
+`scripts\package.ps1` builds the zip, and needs Python
+for the list of licences. With `-Sign <thumbprint>` it signs the program with your own certificate.
 
 ## What it reads
 
@@ -97,7 +114,10 @@ own command lines, which use their own sign-in and keep their own records.
   first-run setup.
 - Ollama: its local address, 127.0.0.1:11434 or `OLLAMA_HOST`.
 
-It changes these only when you ask it to: skills and agent definitions in `.claude` and `.agents` of a project or your
+- GitHub: only if you turn on the look for new versions in the settings, or press *Look now*. It asks for the number of
+  the latest release. GitHub sees your IP address, and nothing about you or your work is sent.
+
+It changes these only when you ask it to: files that you undo, Git branches and worktrees for copies of a project, skills and agent definitions in `.claude` and `.agents` of a project or your
 home folder, and MCP servers, through `claude mcp` and `agy mcp`. What you delete goes to the recycle bin.
 
 ## Checks

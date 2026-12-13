@@ -170,7 +170,11 @@ impl OwnTools {
         for (index, task) in own.tasks.iter_mut().enumerate() {
             let time = format!("{} at {:02}:{:02}", task.days.label(), task.minute / 60, task.minute % 60);
             let next = task.next(now).map_or_else(|| "paused".to_owned(), |next| format!("next {}", when(next, now)));
-            let last = task.last.map(|last| format!(" · last {} ago", age(last))).unwrap_or_default();
+            let last = task
+                .last
+                .map(age)
+                .map(|last| if last == "now" { " · last just now".into() } else { format!(" · last {last} ago") });
+            let last = last.unwrap_or_default();
             let text = format!("{time} · {next}{last} · {}", paths::short_name(&task.cwd));
             entry(ui, &headline(&task.prompt), &text, theme, |ui| {
                 if icon_button(ui, icons::DELETE, "Delete", theme).clicked() {
