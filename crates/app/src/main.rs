@@ -155,14 +155,18 @@ impl eframe::App for App {
 fn system_fonts() -> FontDefinitions {
     let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_default().join("Fonts");
     let mut fonts = FontDefinitions::empty();
-    for (family, files) in [
+    // Each family uses the first text font found, then the symbol font for agent UI glyphs.
+    for (family, text_fonts) in [
         (FontFamily::Proportional, ["segoeui.ttf", "tahoma.ttf"]),
         (FontFamily::Monospace, ["CascadiaMono.ttf", "consola.ttf"]),
     ] {
-        let found = files.iter().find_map(|file| Some((*file, std::fs::read(dir.join(file)).ok()?)));
-        if let Some((name, bytes)) = found {
-            fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-            fonts.families.insert(family, vec![name.into()]);
+        let text_font = text_fonts.into_iter().find(|name| dir.join(name).exists());
+        for name in text_font.into_iter().chain(["seguisym.ttf"]) {
+            if !fonts.font_data.contains_key(name) {
+                let Ok(bytes) = std::fs::read(dir.join(name)) else { continue };
+                fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            }
+            fonts.families.entry(family.clone()).or_default().push(name.into());
         }
     }
     fonts
