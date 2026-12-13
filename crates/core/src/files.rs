@@ -8,8 +8,10 @@ use crate::{paths, process};
 
 /// Enough for nearly every project, and still quick to search.
 const MOST: usize = 30_000;
-/// Larger files are shown only in part and cannot be changed here.
-pub const EDITABLE: u64 = 1024 * 1024;
+/// Editing lays out the whole text at once, so larger files can only be read here.
+pub const EDITABLE: usize = 200 * 1024;
+/// Of larger files only the beginning is shown.
+const SHOWN: u64 = 4 * 1024 * 1024;
 
 /// Folders that tools fill, in projects without Git.
 const SKIPPED: [&str; 10] =
@@ -83,10 +85,10 @@ pub struct TextFile {
 pub fn read(path: &Path) -> Result<TextFile, String> {
     let problem = |error: std::io::Error| format!("The file could not be read: {error}");
     let meta = fs::metadata(path).map_err(problem)?;
-    let partial = meta.len() > EDITABLE;
+    let partial = meta.len() > SHOWN;
     let mut bytes = Vec::new();
     let file = fs::File::open(path).map_err(problem)?;
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, EDITABLE), &mut bytes).map_err(problem)?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, SHOWN), &mut bytes).map_err(problem)?;
     if bytes.iter().take(8000).any(|byte| *byte == 0) {
         return Err("This is not a text file.".into());
     }
@@ -96,7 +98,8 @@ pub fn read(path: &Path) -> Result<TextFile, String> {
         Err(error) if partial => String::from_utf8_lossy(error.as_bytes()).into_owned(),
         Err(_) => return Err("This file does not use UTF-8, so LLMDesk cannot show it safely.".into()),
     };
-    let crlf = text.contains("\r\n");
+    // With mixed line ends the text stays as it is.
+    let crlf = text.contains('\r') && text.matches("\r\n").count() == text.matches('\n').count();
     let text = if crlf { text.replace("\r\n", "\n") } else { text };
     Ok(TextFile { text, modified: meta.modified().map_err(problem)?, partial, crlf })
 }
@@ -109,6 +112,8 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
 pub fn save(path: &Path, text: &str, file: &mut TextFile) -> Result<(), String> {
     let content = if file.crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
     let problem = |error: std::io::Error| format!("The file could not be saved: {error}");
+    // A link stays one, and the file it leads to changes.
+    let path = &fs::canonicalize(path).map_err(problem)?;
     let mut partial = path.as_os_str().to_owned();
     partial.push(".llmdesk-new");
     let partial = PathBuf::from(partial);
@@ -120,6 +125,62 @@ pub fn save(path: &Path, text: &str, file: &mut TextFile) -> Result<(), String> 
     file.text = text.to_owned();
     file.modified = modified(path).unwrap_or_else(SystemTime::now);
     Ok(())
+}
+
+/// Moves a file or folder to the recycle bin.
+#[cfg(windows)]
+pub fn recycle(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NO_UI, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+
+    if !path.is_absolute() || !path.exists() {
+        return Err(format!("{} does not exist.", path.display()));
+    }
+    // The list ends with an empty entry. Wildcards cannot be part of a Windows file name.
+    let from: Vec<u16> = path.as_os_str().encode_wide().map(|c| if c == 47 { 92 } else { c }).chain([0, 0]).collect();
+    // SAFETY: all fields may be zero, and `from` outlives the call.
+    let (code, aborted) = unsafe {
+        let mut job: SHFILEOPSTRUCTW = std::mem::zeroed();
+        job.wFunc = FO_DELETE;
+        job.pFrom = from.as_ptr();
+        job.fFlags = (FOF_ALLOWUNDO | FOF_NO_UI | FOF_WANTNUKEWARNING) as u16;
+        (SHFileOperationW(&mut job), job.fAnyOperationsAborted)
+    };
+    if code == 0 && aborted == 0 { Ok(()) } else { Err(format!("{} could not be deleted.", path.display())) }
+}
+
+#[cfg(not(windows))]
+pub fn recycle(_path: &Path) -> Result<(), String> {
+    Err("This works only on Windows so far.".into())
+}
+
+/// Files with changes Git has not recorded, with the letter Git uses for them.
+pub fn changed(root: &Path) -> Vec<(PathBuf, char)> {
+    let Some(git) = paths::find_program("git") else { return Vec::new() };
+    let run = |args: &[&str]| {
+        let output = process::quiet(&git).current_dir(root).args(args).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let Some(top) = run(&["rev-parse", "--show-toplevel"]) else { return Vec::new() };
+    let top = paths::normalize(top.trim());
+    let Some(status) = run(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut entries = status.split('\0');
+    while let Some(entry) = entries.next() {
+        let (Some(marks), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        if marks.starts_with(['R', 'C']) {
+            // The old name follows.
+            entries.next();
+        }
+        let mark = if marks == "??" { 'A' } else { marks.trim().chars().next().unwrap_or('M') };
+        found.push((top.join(path.replace('/', std::path::MAIN_SEPARATOR_STR)), mark));
+    }
+    found
 }
 
 #[cfg(test)]

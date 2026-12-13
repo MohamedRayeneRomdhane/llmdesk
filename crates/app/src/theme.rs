@@ -120,6 +120,7 @@ impl Theme {
             Kind::Claude => self.claude,
             Kind::Antigravity => self.antigravity,
             Kind::Ollama => self.local,
+            Kind::File => self.dim,
             _ => self.shell,
         }
     }

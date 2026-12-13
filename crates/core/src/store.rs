@@ -27,6 +27,8 @@ pub struct Settings {
     /// `None` follows the Windows animation setting.
     pub reduced_motion: Option<bool>,
     pub sidebar_open: bool,
+    /// Files instead of conversations.
+    pub sidebar_files: bool,
     pub activity_open: bool,
     pub notifications: bool,
     pub default_shell: Kind,
@@ -43,6 +45,7 @@ impl Default for Settings {
             font_size: 14.0,
             reduced_motion: None,
             sidebar_open: true,
+            sidebar_files: false,
             activity_open: false,
             notifications: true,
             default_shell: Kind::PowerShell,

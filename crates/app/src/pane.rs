@@ -1,4 +1,4 @@
-//! What a tab can show: a conversation or a terminal.
+//! What a tab can show: a conversation, a terminal or a file.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -12,10 +12,18 @@ use llmdesk_core::{claude, paths};
 use llmdesk_term::{Session, SpawnOptions, TerminalView};
 
 use crate::chat::ChatView;
+use crate::file_view::FileView;
 
 pub enum Pane {
     Chat(Box<ChatPane>),
     Terminal(Box<Terminal>),
+    File(Box<FilePane>),
+}
+
+pub struct FilePane {
+    /// The project it was opened from.
+    pub cwd: PathBuf,
+    pub view: FileView,
 }
 
 pub struct ChatPane {
@@ -28,12 +36,14 @@ pub struct ChatPane {
 
 impl Pane {
     pub fn new(launch: Launch, font_size: f32) -> Self {
-        match launch.chat {
-            Some(id) => {
-                Self::Chat(Box::new(ChatPane { id, kind: launch.kind, cwd: launch.cwd, view: ChatView::default() }))
-            }
-            None => Self::Terminal(Box::new(Terminal::new(launch, font_size))),
+        if let Some(path) = launch.file {
+            return Self::File(Box::new(FilePane { cwd: launch.cwd, view: FileView::new(path) }));
         }
+        if let Some(id) = launch.chat {
+            let (kind, cwd) = (launch.kind, launch.cwd);
+            return Self::Chat(Box::new(ChatPane { id, kind, cwd, view: ChatView::default() }));
+        }
+        Self::Terminal(Box::new(Terminal::new(launch, font_size)))
     }
 
     /// What to save, to open the same again.
@@ -41,6 +51,7 @@ impl Pane {
         match self {
             Self::Chat(chat) => Launch::chat(&chat.id, chat.kind, &chat.cwd),
             Self::Terminal(terminal) => terminal.launch.clone(),
+            Self::File(file) => Launch::file(&file.view.path, &file.cwd),
         }
     }
 
@@ -48,6 +59,7 @@ impl Pane {
         match self {
             Self::Chat(chat) => chat.kind,
             Self::Terminal(terminal) => terminal.launch.kind,
+            Self::File(_) => Kind::File,
         }
     }
 
@@ -55,6 +67,7 @@ impl Pane {
         match self {
             Self::Chat(chat) => &chat.cwd,
             Self::Terminal(terminal) => &terminal.launch.cwd,
+            Self::File(file) => &file.cwd,
         }
     }
 
@@ -63,20 +76,28 @@ impl Pane {
         match self {
             Self::Chat(chat) => Some(&chat.id),
             Self::Terminal(terminal) => terminal.launch.session.as_deref(),
+            Self::File(_) => None,
         }
     }
 
     pub fn chat(&mut self) -> Option<&mut ChatPane> {
         match self {
             Self::Chat(chat) => Some(chat),
-            Self::Terminal(_) => None,
+            _ => None,
         }
     }
 
     pub fn terminal(&mut self) -> Option<&mut Terminal> {
         match self {
-            Self::Chat(_) => None,
             Self::Terminal(terminal) => Some(terminal),
+            _ => None,
+        }
+    }
+
+    pub fn file(&self) -> Option<&FileView> {
+        match self {
+            Self::File(file) => Some(&file.view),
+            _ => None,
         }
     }
 }

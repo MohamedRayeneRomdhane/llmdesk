@@ -188,6 +188,8 @@ impl App {
             Item::new("Overview", "Who is working, and who needs you", Action::ShowPage(Some(Page::Board)))
                 .hint("Ctrl+Shift+O"),
             Item::new("Models", "Plans, downloads and local models", Action::ShowPage(Some(Page::Models))),
+            Item::new("Files", format!("in {here}"), Action::ShowFiles).hint("Ctrl+Shift+E"),
+            Item::new("Tools", "Skills, MCP servers, agent definitions", Action::ShowPage(Some(Page::Tools))),
             Item::new("Settings", "", Action::ShowPage(Some(Page::Settings))),
         ]);
 

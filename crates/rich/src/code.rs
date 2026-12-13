@@ -210,10 +210,23 @@ pub fn label(name: &str) -> &str {
     }
 }
 
+/// Text for people: only headings, quotes and fences of Markdown stand out.
+fn prose(text: &str) -> Vec<(Token, &str)> {
+    let token = |line: &str| match line.trim_start() {
+        line if line.starts_with('#') => Token::Keyword,
+        line if line.starts_with(['>']) || line.starts_with("```") || line.starts_with("---") => Token::Comment,
+        _ => Token::Plain,
+    };
+    text.split_inclusive('\n').map(|line| (token(line), line)).collect()
+}
+
 /// Splits code into coloured pieces that together are exactly the input.
 pub fn tokens<'a>(name: &str, code: &'a str) -> Vec<(Token, &'a str)> {
     if matches!(name, "diff" | "patch") {
         return diff(code);
+    }
+    if matches!(name, "md" | "markdown" | "txt" | "text") {
+        return prose(code);
     }
     let language = language(name);
     let markup = language.label == "HTML";

@@ -25,6 +25,7 @@ use crate::models::{FileIndex, Models};
 use crate::theme::{Motion, Theme};
 use crate::widgets::{dim, elided, icon_button, kind_icon, line, menu_item, menu_width, ring, symbol, tokens};
 
+pub use composer::find_files;
 pub use picker::choose;
 pub use thumbs::Thumbs;
 

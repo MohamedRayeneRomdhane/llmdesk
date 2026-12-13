@@ -419,7 +419,7 @@ fn folder_chip(ui: &mut Ui, chat: &mut Conversation, tight: bool, env: &Env<'_>,
     if !chat.items.is_empty() {
         let hint = "The folder it works in. Start a new conversation to use another one.";
         if button.on_hover_text(format!("{full}\n{hint}")).clicked() {
-            actions.push(Action::ShowFiles(chat.meta.cwd.clone()));
+            actions.push(Action::ShowFiles);
         }
         return;
     }

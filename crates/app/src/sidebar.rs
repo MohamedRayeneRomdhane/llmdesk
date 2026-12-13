@@ -17,7 +17,8 @@ use crate::library::age;
 use crate::status::{Badge, Statuses, kind_badge};
 use crate::theme::Theme;
 use crate::widgets::{
-    dim, elided_font, icon_button, icon_button_at, line, menu_danger, menu_item, menu_width, submenu, symbol,
+    dim, drag_label, elided_font, icon_button, icon_button_at, line, menu_danger, menu_item, menu_width, submenu,
+    symbol,
 };
 
 pub const WIDTH: f32 = 272.0;
@@ -165,19 +166,6 @@ fn drop_target(ui: &Ui, rect: Rect, response: &Response, theme: &Theme) {
         let stroke = Stroke::new(1.5, theme.accent);
         ui.painter().rect_stroke(rect.shrink2(vec2(5.0, 1.0)), 6.0, stroke, StrokeKind::Inside);
     }
-}
-
-/// What is being dragged follows the pointer.
-fn drag_label(ui: &Ui, response: &Response, text: &str, theme: &Theme) {
-    if !response.dragged() {
-        return;
-    }
-    let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("dragged")));
-    let text = elided_font(&painter, text, FontId::proportional(13.0), theme.text, 200.0);
-    let rect = Rect::from_min_size(pointer + vec2(12.0, 6.0), text.size() + vec2(16.0, 10.0));
-    painter.rect(rect, 6.0, theme.raised, Stroke::new(1.0, theme.line), StrokeKind::Inside);
-    painter.galley(rect.min + vec2(8.0, 5.0), text, theme.text);
 }
 
 fn project(

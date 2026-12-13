@@ -17,6 +17,8 @@ pub enum Kind {
     GitBash,
     Cmd,
     Wsl,
+    /// Not a program: a file to read or edit.
+    File,
 }
 
 impl Kind {
@@ -31,6 +33,7 @@ impl Kind {
             Self::GitBash => "Git Bash",
             Self::Cmd => "Command Prompt",
             Self::Wsl => "WSL",
+            Self::File => "File",
         }
     }
 
@@ -43,7 +46,7 @@ impl Kind {
         match self {
             Self::Claude => paths::find_program("claude"),
             Self::Antigravity => paths::find_program("agy"),
-            Self::Ollama => None,
+            Self::Ollama | Self::File => None,
             Self::PowerShell => paths::find_program("pwsh").or_else(|| paths::find_program("powershell")),
             Self::GitBash => git_bash(),
             Self::Cmd => paths::find_program("cmd"),
@@ -76,6 +79,9 @@ pub struct Launch {
     /// Show this conversation instead of a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// Show this file instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
 }
 
 pub struct Command {
@@ -86,7 +92,7 @@ pub struct Command {
 impl Launch {
     pub fn new(kind: Kind, cwd: impl Into<PathBuf>) -> Self {
         let session = (kind == Kind::Claude).then(new_uuid);
-        Self { kind, cwd: cwd.into(), session, fork_of: None, started: false, chat: None }
+        Self { kind, cwd: cwd.into(), session, fork_of: None, started: false, chat: None, file: None }
     }
 
     pub fn resume(session: &SessionInfo) -> Self {
@@ -98,11 +104,17 @@ impl Launch {
             fork_of: None,
             started: true,
             chat: None,
+            file: None,
         }
     }
 
     pub fn chat(id: &str, kind: Kind, cwd: &Path) -> Self {
         Self { chat: Some(id.to_owned()), session: None, ..Self::new(kind, cwd) }
+    }
+
+    /// `cwd` is the project it was opened from.
+    pub fn file(path: &Path, cwd: &Path) -> Self {
+        Self { file: Some(path.to_owned()), ..Self::new(Kind::File, cwd) }
     }
 
     /// An earlier session, in a terminal.

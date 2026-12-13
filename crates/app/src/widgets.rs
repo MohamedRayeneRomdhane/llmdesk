@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align2, Color32, FontId, Frame, Galley, Id, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, Ui,
-    Vec2, pos2, vec2,
+    Align2, Color32, FontId, Frame, Galley, Id, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use llmdesk_core::launch::Kind;
 use llmdesk_rich::{bold, icon};
@@ -36,12 +36,26 @@ pub fn symbol(painter: &Painter, center: Pos2, which: &str, size: f32, color: Co
     painter.text(center, Align2::CENTER_CENTER, which, icon(size), color);
 }
 
+/// What is being dragged follows the pointer.
+pub fn drag_label(ui: &Ui, response: &Response, text: &str, theme: &Theme) {
+    if !response.dragged() {
+        return;
+    }
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("dragged")));
+    let text = elided_font(&painter, text, FontId::proportional(13.0), theme.text, 200.0);
+    let rect = Rect::from_min_size(pointer + vec2(12.0, 6.0), text.size() + vec2(16.0, 10.0));
+    painter.rect(rect, 6.0, theme.raised, Stroke::new(1.0, theme.line), StrokeKind::Inside);
+    painter.galley(rect.min + vec2(8.0, 5.0), text, theme.text);
+}
+
 /// Which program or company something belongs to.
 pub fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Claude => icons::CHAT,
         Kind::Antigravity => icons::GLOBE,
         Kind::Ollama => icons::CHIP,
+        Kind::File => icons::DOCUMENT,
         _ => icons::TERMINAL,
     }
 }

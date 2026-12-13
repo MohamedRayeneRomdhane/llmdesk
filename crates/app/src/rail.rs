@@ -14,6 +14,8 @@ const ITEM: f32 = 52.0;
 pub struct Content<'a> {
     pub page: Option<Page>,
     pub sidebar_open: bool,
+    /// The sidebar shows files instead of conversations.
+    pub files: bool,
     /// Conversations that need the user, and those that finished unseen.
     pub waiting: usize,
     pub ready: usize,
@@ -31,12 +33,18 @@ pub fn show(ui: &mut Ui, content: &Content<'_>, theme: &Theme) -> Vec<Action> {
         Content { ready, .. } if *ready > 0 => Some((*ready, theme.good)),
         _ => None,
     };
-    let chats = content.page.is_none();
-    let hint = if content.sidebar_open { "Hide the list (Ctrl+Shift+B)" } else { "Show the list (Ctrl+Shift+B)" };
-    if item(ui, icons::CHAT, "Chats", if chats { hint } else { "Back to your tabs" }, chats, None, theme) {
-        actions.push(if chats { Action::ToggleSidebar } else { Action::ShowPage(None) });
+    for (files, icon, label, hint) in [
+        (false, icons::CHAT, "Chats", "Your projects and conversations"),
+        (true, icons::FOLDER, "Files", "The files of this project (Ctrl+Shift+E)"),
+    ] {
+        let chosen = content.page.is_none() && content.files == files;
+        let hint = if chosen && content.sidebar_open { "Hide the list (Ctrl+Shift+B)" } else { hint };
+        if item(ui, icon, label, hint, chosen, None, theme) {
+            actions.push(Action::ShowSide { files });
+        }
     }
     let mut pages = vec![(icons::GRID, "Overview", "What everyone is doing", Page::Board, attention)];
+    pages.push((icons::WRENCH, "Tools", "Skills, MCP servers and agent definitions", Page::Tools, None));
     let jobs = (content.jobs > 0).then_some((content.jobs, theme.dim));
     pages.push((icons::CHIP, "Models", "Models and limits", Page::Models, jobs));
     for (icon, label, hint, page, badge) in pages {

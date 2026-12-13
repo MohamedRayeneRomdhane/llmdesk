@@ -2,7 +2,8 @@
 
 A light native app to talk to and manage AI agents: Claude (through Claude Code), Gemini (through
 Antigravity) and local models (through Ollama) in one conversation layout. Projects, workspaces and an overview show
-who works, who needs you and what is done. Windows first, written in Rust. Early development.
+who works, who needs you and what is done. Files open beside the conversation, and one page manages skills, MCP
+servers and agent definitions. Windows first, written in Rust. Early development.
 
 ## Run
 
@@ -24,6 +25,8 @@ Everything LLMDesk creates stays in this folder. Settings and open tabs are in `
 | Ctrl+N / Ctrl+Shift+W | New conversation / close it. Work goes on after closing |
 | Ctrl+K | Search conversations, folders and commands. Ctrl+Enter opens beside the current one |
 | Ctrl+Shift+O | Overview |
+| Ctrl+Shift+E | Files of the project. Drag one onto a conversation to add it, Ctrl+click opens it in its own tab |
+| Ctrl+S / Ctrl+F | In a file: save / find |
 | Ctrl+Shift+T | New terminal |
 | Ctrl+Tab, Ctrl+1 to 9 | Change tabs |
 | Alt+Shift+Plus / Alt+Shift+Minus, Alt+Arrows | Split right / down, move between panes |
@@ -44,6 +47,9 @@ own command lines, which use their own sign-in and keep their own records.
   first-run setup.
 
 - Ollama: its local address, 127.0.0.1:11434 or `OLLAMA_HOST`.
+
+It changes these only when you ask it to: skills and agent definitions in `.claude` and `.agents` of a project or your
+home folder, and MCP servers, through `claude mcp` and `agy mcp`. What you delete goes to the recycle bin.
 
 ## Checks
 

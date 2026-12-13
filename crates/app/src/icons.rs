@@ -17,6 +17,7 @@ pub const DELETE: &str = "\u{e74d}";
 pub const DOCUMENT: &str = "\u{e8a5}";
 pub const DONE: &str = "\u{e930}";
 pub const EDIT: &str = "\u{e70f}";
+pub const EYE: &str = "\u{e890}";
 pub const FOLDER: &str = "\u{e8b7}";
 pub const FOLDER_OPEN: &str = "\u{e838}";
 pub const GLOBE: &str = "\u{e774}";

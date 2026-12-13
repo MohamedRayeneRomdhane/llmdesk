@@ -24,7 +24,7 @@ use super::{Env, diff};
 use crate::app::Action;
 use crate::icons;
 use crate::theme::Theme;
-use crate::widgets::{self, dim, elided, icon_button, kind_icon, symbol, tokens, working_dots};
+use crate::widgets::{self, dim, elided, icon_button, icon_button_at, kind_icon, symbol, tokens, working_dots};
 
 const WIDEST: f32 = 780.0;
 const STEP: f32 = 26.0;
@@ -250,7 +250,7 @@ impl Transcript {
                     doc.show(&mut ui, Style { palette: env.theme.rich, size: env.text_size });
                 }
             }
-            Row::Steps(range) => self.steps(&mut ui, range.clone(), chat, env),
+            Row::Steps(range) => self.steps(&mut ui, range.clone(), chat, env, actions),
             Row::Notice(item) => {
                 if let Item::Notice { text, error } = &chat.items[*item] {
                     notice(&mut ui, text, *error, env.theme);
@@ -278,7 +278,7 @@ impl Transcript {
             let size = env.thumbs.size(ui.ctx(), file).unwrap_or(vec2(220.0, 30.0));
             let rect = Rect::from_min_size(pos2(right - size.x, y), size);
             if attachment(ui, rect, file, env) {
-                actions.push(Action::OpenPath(file.clone()));
+                actions.push(Action::OpenFile(file.clone(), false));
             }
             y += size.y + 6.0;
         }
@@ -319,7 +319,14 @@ impl Transcript {
         }
     }
 
-    fn steps(&mut self, ui: &mut Ui, range: Range<usize>, chat: &Conversation, env: &Env<'_>) {
+    fn steps(
+        &mut self,
+        ui: &mut Ui,
+        range: Range<usize>,
+        chat: &Conversation,
+        env: &Env<'_>,
+        actions: &mut Vec<Action>,
+    ) {
         let items = &chat.items;
         let nested = |item: &Item| matches!(item, Item::Tool(call) if call.parent.is_some());
         let own: Vec<usize> = range.clone().filter(|at| !nested(&items[*at])).collect();
@@ -337,12 +344,19 @@ impl Transcript {
             let always = matches!(&items[at], Item::Tool(call)
                 if call.diff.is_some() || call.outcome != Outcome::Done || call.kind == ToolKind::Agent);
             if few || open || always {
-                self.step(ui, at, range.clone(), chat, env);
+                self.step(ui, at, range.clone(), (chat, env), actions);
             }
         }
     }
 
-    fn step(&mut self, ui: &mut Ui, at: usize, range: Range<usize>, chat: &Conversation, env: &Env<'_>) {
+    fn step(
+        &mut self,
+        ui: &mut Ui,
+        at: usize,
+        range: Range<usize>,
+        (chat, env): (&Conversation, &Env<'_>),
+        actions: &mut Vec<Action>,
+    ) {
         let theme = env.theme;
         let open = self.open.contains(&Fold::Step(at));
         let call = match &chat.items[at] {
@@ -391,6 +405,21 @@ impl Transcript {
             running: call.outcome == Outcome::Running && busy,
         };
         let response = line.show(ui, theme);
+        let file = match &call.diff {
+            Some(diff) => Some(&diff.path),
+            None => (call.kind == ToolKind::Read).then_some(&call.input),
+        };
+        if let Some(file) = file.filter(|file| !file.is_empty())
+            && ui.rect_contains_pointer(response.rect)
+        {
+            let right = response.rect.right();
+            let rect = Rect::from_min_max(pos2(right - 26.0, response.rect.top()), pos2(right, response.rect.bottom()));
+            let id = response.id.with("open");
+            if icon_button_at(ui, rect, id, icons::DOCUMENT, "Open the file", theme).clicked() {
+                actions.push(Action::OpenLink(file.clone()));
+                return;
+            }
+        }
         if call.outcome == Outcome::Failed {
             let corner = pos2(response.rect.left() + 15.0, response.rect.center().y + 5.0);
             ui.painter().circle_filled(corner, 3.5, theme.danger);

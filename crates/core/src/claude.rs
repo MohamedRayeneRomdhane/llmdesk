@@ -19,7 +19,7 @@ const EDGE: u64 = 64 * 1024;
 /// Second attempt for files whose last line alone is larger than `EDGE`.
 const WIDE_EDGE: u64 = 1024 * 1024;
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| paths::home().join(".claude"), PathBuf::from)
 }
 

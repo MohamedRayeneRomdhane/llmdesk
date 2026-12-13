@@ -1,5 +1,6 @@
 //! The state of the app, and everything a user can do with it.
 
+mod files;
 mod lists;
 mod screen;
 
@@ -14,6 +15,7 @@ use llmdesk_core::chat::{Choice, Message, Provider, State};
 use llmdesk_core::launch::{Kind, Launch};
 use llmdesk_core::organize::{Home, Organizer};
 use llmdesk_core::paths;
+use llmdesk_core::skills::{self, Definition};
 use llmdesk_core::store::{Axis, Node, Settings, Space as SavedSpace, Store, Theme as ThemeChoice, Workspace};
 use llmdesk_core::watch::Watcher;
 
@@ -26,10 +28,12 @@ use crate::meters::Meters;
 use crate::models::{FileIndex, JobKind, Models};
 use crate::models_page::ModelsPage;
 use crate::notify::Notifier;
-use crate::pane::Pane;
+use crate::pane::{Pane, Terminal};
 use crate::sidebar::Sidebar;
 use crate::status::Statuses;
 use crate::theme::{self, Motion, Theme};
+use crate::tools_page::ToolsPage;
+use crate::tree::Tree;
 use crate::window;
 
 /// Where a new pane goes.
@@ -43,6 +47,7 @@ pub enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Board,
+    Tools,
     Models,
     Settings,
 }
@@ -57,6 +62,8 @@ pub enum Naming {
     Group(Option<String>),
     /// A workspace, or a new one.
     Space(Option<usize>),
+    /// A new file in this folder.
+    File(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +125,29 @@ pub enum Action {
     Branch(String, usize, Option<String>),
     /// Continue in a copy, because another window has the original open.
     SendCopy(String, Message),
-    ShowFiles(PathBuf),
+    /// The files of the current folder, beside the panes.
+    ShowFiles,
+    /// Switches between conversations and files, or hides what is already shown.
+    ShowSide {
+        files: bool,
+    },
+    /// In a pane, or in its own tab.
+    OpenFile(PathBuf, bool),
+    /// In its own tab, ready to write.
+    EditFile(PathBuf),
+    /// Something an assistant linked to. It may not be what it claims, or not exist.
+    OpenLink(String),
+    /// To the message being written.
+    Attach(PathBuf),
+    /// In Explorer.
+    Reveal(PathBuf),
+    /// These delete after a question. The second one does it.
+    DeleteFile(PathBuf),
+    DeleteFileNow(PathBuf),
+    DeleteDefinition(Definition),
+    DeleteDefinitionNow(Definition),
+    RemoveServer(Provider, PathBuf, String),
+    RemoveServerNow(Provider, PathBuf, String),
     /// With the program Windows uses for it.
     OpenPath(PathBuf),
     /// Use the same model next time.
@@ -203,6 +232,8 @@ pub struct App {
     page: Option<Page>,
     sidebar: Sidebar,
     models_page: ModelsPage,
+    tools_page: ToolsPage,
+    tree: Tree,
     /// Never empty, and neither are the tabs of each once the window is open.
     spaces: Vec<Space>,
     space: usize,
@@ -214,6 +245,8 @@ pub struct App {
     dialog: Option<Dialog>,
     prompt: Option<Prompt>,
     toast: Option<Toast>,
+    /// The pane that had the keyboard in the last frame.
+    typing_in: Option<PaneId>,
     /// Applied while drawing the panes, when their positions are known.
     move_focus: Option<Direction>,
     picking: Option<(mpsc::Receiver<Vec<PathBuf>>, Picking)>,
@@ -258,6 +291,8 @@ impl App {
             page: None,
             sidebar: Sidebar::default(),
             models_page: ModelsPage::default(),
+            tools_page: ToolsPage::default(),
+            tree: Tree::default(),
             spaces: Vec::new(),
             space: workspace.space,
             panes: HashMap::new(),
@@ -267,6 +302,7 @@ impl App {
             dialog: None,
             prompt: None,
             toast: None,
+            typing_in: None,
             move_focus: None,
             picking: None,
             quit_confirmed: false,
@@ -372,6 +408,7 @@ impl App {
         let text = |id: PaneId| match &self.panes[&id] {
             Pane::Chat(chat) => Some(self.chats.get(&chat.id)?.to_markdown()),
             Pane::Terminal(terminal) => Some(terminal.session()?.screen_text()),
+            Pane::File(file) => Some(file.view.path.display().to_string()),
         };
         self.visible().into_iter().filter_map(text).collect()
     }
@@ -385,7 +422,10 @@ impl App {
                 self.palette_place = Place::Tab;
                 self.palette = Some(Palette::new("Search conversations, folders and commands", self.main_items()));
             }
-            Action::ShowPage(page) => self.page = page,
+            Action::ShowPage(page) => {
+                self.page = page;
+                self.tools_page.outdated();
+            }
             Action::NewChat(cwd) => self.new_chat(cwd, None),
             Action::NewChatElsewhere => self.pick(ctx, Picking::NewChat),
             Action::ChatWith(model) => {
@@ -510,7 +550,45 @@ impl App {
                 }
                 self.save_workspace();
             }
-            Action::ShowFiles(folder) => self.open_path(&folder),
+            Action::ShowFiles => {
+                self.page = None;
+                self.change_settings(|s| (s.sidebar_open, s.sidebar_files) = (true, true));
+            }
+            Action::ShowSide { files } => {
+                let shown = self.page.take().is_none() && self.settings.sidebar_files == files;
+                self.change_settings(|s| {
+                    s.sidebar_open = !(shown && s.sidebar_open);
+                    s.sidebar_files = files;
+                });
+            }
+            Action::OpenFile(path, own_tab) => self.open_file(ctx, &path, own_tab),
+            Action::EditFile(path) => self.edit_file(&path),
+            Action::OpenLink(link) => self.open_link(ctx, &link),
+            Action::Attach(path) => self.attach(path),
+            Action::Reveal(path) => self.reveal(&path),
+            Action::DeleteFile(path) => {
+                self.ask_to_delete(&paths::short_name(&path), Action::DeleteFileNow(path.clone()));
+            }
+            Action::DeleteFileNow(path) => self.delete_file(&path),
+            Action::DeleteDefinition(one) => self.ask_to_delete(&one.name, Action::DeleteDefinitionNow(one.clone())),
+            Action::DeleteDefinitionNow(one) => {
+                if let Err(problem) = skills::delete(&one) {
+                    self.notify(problem);
+                }
+                self.tools_page.outdated();
+            }
+            Action::RemoveServer(provider, project, name) => {
+                self.dialog = Some(Dialog {
+                    title: format!("Remove {name}?"),
+                    body: format!("{} can no longer use this server. You can add it again.", provider.kind().label()),
+                    confirm: "Remove",
+                    danger: true,
+                    action: Action::RemoveServerNow(provider, project, name),
+                });
+            }
+            Action::RemoveServerNow(provider, project, name) => {
+                self.tools_page.remove_server(ctx, provider, &project, name);
+            }
             Action::OpenPath(path) => self.open_path(&path),
             Action::Remember(choice) => self.change_settings(|s| s.choice = choice),
             Action::Notify(text) => self.notify(text),
@@ -564,7 +642,10 @@ impl App {
         if quitting {
             agents += self.chats.open().filter(|chat| chat.state() != State::Idle).count();
         }
-        if agents == 0 {
+        let unsaved = |id: &PaneId| self.panes.get(id)?.file().filter(|file| file.is_unsaved());
+        let unsaved: Vec<String> =
+            closing.iter().filter_map(unsaved).map(|file| paths::short_name(&file.path)).collect();
+        if agents == 0 && unsaved.is_empty() {
             return self.run(ctx, action);
         }
         // Which pane has focus can change while the question is open.
@@ -572,11 +653,22 @@ impl App {
             (Action::CloseFocusedPane, [id]) => Action::ClosePane(*id),
             (action, _) => action,
         };
+        let lost = match unsaved.as_slice() {
+            [] => String::new(),
+            [one] => format!("Your changes in {one} are not saved and will be lost."),
+            files => format!("Your changes in {} files are not saved and will be lost.", files.len()),
+        };
+        if agents == 0 {
+            let title = if quitting { "Quit without saving?" } else { "Close without saving?" }.into();
+            let confirm = if quitting { "Quit" } else { "Close" };
+            self.dialog = Some(Dialog { title, body: lost, confirm, danger: true, action });
+            return;
+        }
         let subject = if agents == 1 { "An agent is".to_owned() } else { format!("{agents} agents are") };
         let kept = if quitting { "You can continue next time." } else { "You can resume it later." };
         self.dialog = Some(Dialog {
             title: if quitting { "Quit LLMDesk?".into() } else { "Close this session?".into() },
-            body: format!("{subject} still at work, and closing stops that. {kept}"),
+            body: format!("{subject} still at work, and closing stops that. {kept} {lost}").trim_end().to_owned(),
             confirm: if quitting { "Quit" } else { "Close" },
             danger: true,
             action,
@@ -746,7 +838,7 @@ impl App {
             }
             // Ending a program can take a moment, so it must not hold up the window.
             Some(Pane::Terminal(terminal)) => drop(std::thread::spawn(move || drop(terminal))),
-            None => {}
+            Some(Pane::File(_)) | None => {}
         }
     }
 
@@ -848,6 +940,7 @@ impl App {
             Naming::Group(_) => ("New group", String::new()),
             Naming::Space(None) => ("New workspace", String::new()),
             Naming::Space(Some(index)) => ("Rename the workspace", self.spaces[*index].name.clone()),
+            Naming::File(_) => ("New file", String::new()),
         };
         self.prompt = Some(Prompt { title, text, naming, just_opened: true });
     }
@@ -878,6 +971,7 @@ impl App {
                 }
                 self.save_workspace();
             }
+            Naming::File(folder) => self.create_file(&folder, text),
         }
     }
 
@@ -948,6 +1042,7 @@ impl App {
             (true, CTRL_SHIFT, Key::Tab, Action::PreviousTab),
             (true, Modifiers::CTRL, Key::Tab, Action::NextTab),
             (true, CTRL_SHIFT, Key::B, Action::ToggleSidebar),
+            (true, CTRL_SHIFT, Key::E, Action::ShowFiles),
             (true, CTRL_SHIFT, Key::A, Action::ToggleActivity),
             (true, CTRL_SHIFT, Key::O, Action::ShowPage(board)),
             (self.page.is_some(), Modifiers::NONE, Key::Escape, Action::ShowPage(None)),
@@ -1052,6 +1147,8 @@ impl App {
         if focused && !self.had_focus {
             self.library.refresh(ctx);
             self.notifier.hide();
+            self.tree.outdated();
+            self.tools_page.outdated();
         }
         self.had_focus = focused;
 
@@ -1107,12 +1204,8 @@ impl App {
         if !dropped.is_empty() && self.page.is_none() {
             match self.focused_pane() {
                 Some(Pane::Chat(chat)) => dropped.into_iter().for_each(|file| chat.view.attach(file)),
-                Some(Pane::Terminal(terminal)) => {
-                    let paths: Vec<String> = dropped.iter().map(|path| quoted(path)).collect();
-                    if let Some(session) = terminal.session() {
-                        session.paste(&paths.join(" "));
-                    }
-                }
+                Some(Pane::Terminal(terminal)) => paste_paths(terminal, &dropped),
+                Some(Pane::File(_)) => dropped.iter().for_each(|file| self.open_file(ctx, file, true)),
                 None => {}
             }
         }
@@ -1138,6 +1231,13 @@ fn as_conversation(launch: &Launch) -> Launch {
     }
 }
 
+fn paste_paths(terminal: &Terminal, files: &[PathBuf]) {
+    let paths: Vec<String> = files.iter().map(|path| quoted(path)).collect();
+    if let Some(session) = terminal.session() {
+        session.paste(&paths.join(" "));
+    }
+}
+
 fn quoted(path: &Path) -> String {
     let path = path.display().to_string();
     if path.contains(' ') { format!("\"{path}\"") } else { path }
@@ -1156,6 +1256,7 @@ impl eframe::App for App {
             self.caption_painted = Some(self.theme.chrome);
         }
         self.draw(ui);
+        self.check_links(&ctx);
         #[cfg(feature = "dev-tools")]
         crate::dev::after_frame(self, &ctx, frame);
     }

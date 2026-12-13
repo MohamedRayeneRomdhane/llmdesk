@@ -3,12 +3,13 @@
 use std::time::Instant;
 
 use egui::{
-    Align, CentralPanel, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order, Panel, Rect,
-    RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
+    Align, CentralPanel, Context, CursorIcon, DragAndDrop, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order,
+    Panel, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
 };
+use llmdesk_core::paths;
 use llmdesk_core::store::Axis;
 
-use super::{Action, App, Page, Place, Space, Tab};
+use super::{Action, App, Page, Place, Space, Tab, paste_paths};
 use crate::chat::Env;
 use crate::chats::Slot;
 use crate::command::Outcome;
@@ -16,6 +17,7 @@ use crate::layout::{self, PaneId};
 use crate::pane::{ChatPane, Pane, Terminal};
 use crate::status::Badge;
 use crate::theme::Theme;
+use crate::tree::DraggedFile;
 use crate::widgets::primary_button;
 use crate::{activity, board, rail, settings_page, sidebar, tabs};
 
@@ -47,6 +49,12 @@ impl App {
                 ui.set_clip_rect(visible);
                 let space = &self.spaces[self.space];
                 let focused = space.tabs.get(space.active).and_then(|tab| self.panes.get(&tab.focus));
+                if self.settings.sidebar_files {
+                    let root = focused.map(|pane| pane.cwd().to_owned()).unwrap_or_else(paths::home);
+                    let current = focused.and_then(Pane::file).map(|file| file.path.as_path());
+                    actions.extend(self.tree.show(&mut ui, &root, current, &mut self.files, self.theme));
+                    return;
+                }
                 let content = sidebar::Content {
                     sections: &self.lists.sections,
                     archive: &self.lists.archive,
@@ -118,6 +126,7 @@ impl App {
         let content = rail::Content {
             page: self.page,
             sidebar_open: self.settings.sidebar_open,
+            files: self.settings.sidebar_files,
             waiting,
             ready,
             jobs: self.models.jobs.len(),
@@ -129,6 +138,10 @@ impl App {
     fn show_page(&mut self, ui: &mut Ui, page: Page) -> Vec<Action> {
         match page {
             Page::Board => board::show(ui, &self.cards(), self.theme),
+            Page::Tools => {
+                let folder = self.current_folder();
+                self.tools_page.show(ui, &folder, &self.lists.folders, self.theme)
+            }
             Page::Models => self.models_page.show(ui, &mut self.models, &self.meters, self.theme),
             Page::Settings => {
                 let before = self.settings.clone();
@@ -180,12 +193,21 @@ impl App {
 
         let split = arrangement.panes.len() > 1;
         let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+        let hit = |(_, rect): &&(PaneId, Rect)| {
+            !covered && pressed.is_some_and(|at| rect.contains(at)) && ui.rect_contains_pointer(*rect)
+        };
+        if let Some((id, _)) = arrangement.panes.iter().find(hit) {
+            let space = &mut self.spaces[self.space];
+            space.tabs[space.active].focus = *id;
+            self.selected = None;
+        }
+        let focus = self.tab().map(|tab| tab.focus);
+        if self.typing_in != focus {
+            // What is typed must not go on into the pane the user just left.
+            self.typing_in = focus;
+            ui.memory_mut(|memory| memory.stop_text_input());
+        }
         for (id, rect) in arrangement.panes {
-            if !covered && pressed.is_some_and(|at| rect.contains(at)) && ui.rect_contains_pointer(rect) {
-                let space = &mut self.spaces[self.space];
-                space.tabs[space.active].focus = id;
-                self.selected = None;
-            }
             let focused = self.tab().is_some_and(|tab| tab.focus == id);
             let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
             ui.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -198,6 +220,18 @@ impl App {
                 Pane::Terminal(terminal) => {
                     ui.painter().rect_filled(rect, 8.0, self.theme.terminal.background);
                     self.terminal(&mut ui, rect, (id, terminal), focused, covered, &mut actions);
+                }
+                Pane::File(file) => {
+                    ui.painter().rect_filled(rect, 8.0, self.theme.surface);
+                    let active = focused && !covered;
+                    actions.extend(file.view.show(&mut ui, self.settings.font_size, active, self.theme));
+                }
+            }
+            if let Some(file) = dropped_file(&ui, rect, &pane, self.theme) {
+                match &mut pane {
+                    Pane::Chat(chat) => chat.view.attach(file),
+                    Pane::Terminal(terminal) => paste_paths(terminal, &[file]),
+                    Pane::File(_) => {}
                 }
             }
             self.panes.insert(id, pane);
@@ -377,6 +411,13 @@ impl App {
     pub(super) fn pane_title(&self, pane: &Pane) -> String {
         let terminal = match pane {
             Pane::Chat(chat) => return self.title_of(&chat.id),
+            Pane::File(file) => {
+                let mark = if file.view.is_unsaved() { "• " } else { "" };
+                let path = &file.view.path;
+                // All skills have the same file name.
+                let named = if path.ends_with("SKILL.md") { path.parent().unwrap_or(path) } else { path };
+                return format!("{mark}{}", paths::short_name(named));
+            }
             Pane::Terminal(terminal) => terminal,
         };
         let session = || terminal.launch.session.as_deref().map(|id| self.title_of(id));
@@ -395,7 +436,10 @@ impl App {
     }
 
     fn tab_info(&self, tab: &Tab) -> tabs::TabInfo {
-        let pane = &self.panes[&tab.focus];
+        // A file beside a conversation belongs to it, so the tab keeps its name.
+        let work = || layout::panes(&tab.layout).into_iter().find(|id| self.panes[id].file().is_none());
+        let shown = if self.panes[&tab.focus].file().is_some() { work().unwrap_or(tab.focus) } else { tab.focus };
+        let pane = &self.panes[&shown];
         tabs::TabInfo { key: tab.key, title: self.pane_title(pane), kind: pane.kind(), badge: self.tab_badge(tab) }
     }
 
@@ -405,6 +449,19 @@ impl App {
         let badge = order.into_iter().find(|badge| badges.contains(badge)).unwrap_or(Badge::None);
         tabs::SpaceInfo { name: space.name.clone(), tabs: space.tabs.len(), badge }
     }
+}
+
+/// Marks a pane that takes the file being dragged over it. Returns the file once it is dropped.
+fn dropped_file(ui: &Ui, rect: Rect, pane: &Pane, theme: &Theme) -> Option<std::path::PathBuf> {
+    let over = || ui.ctx().pointer_interact_pos().is_some_and(|at| rect.contains(at));
+    if matches!(pane, Pane::File(_)) || !DragAndDrop::has_payload_of_type::<DraggedFile>(ui.ctx()) || !over() {
+        return None;
+    }
+    ui.painter().rect_filled(rect, 8.0, theme.accent.gamma_multiply(0.08));
+    ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.5, theme.accent), StrokeKind::Inside);
+    let dropped = ui.input(|i| i.pointer.any_released());
+    let file = dropped.then(|| DragAndDrop::take_payload::<DraggedFile>(ui.ctx())).flatten()?;
+    Some(file.0.clone())
 }
 
 fn modal_frame(ctx: &Context) -> Frame {
