@@ -9,10 +9,14 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+bureau-core = { path = "crates/core" }
 bureau-term = { path = "crates/term" }
 alacritty_terminal = "0.26"
 eframe = { version = "0.38", default-features = false }
 egui = { version = "0.38", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = "0.61"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -7,19 +8,24 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, CursorShape};
+use egui::epaint::text::VariationCoords;
+use egui::output::IMEOutput;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Color32, Event, EventFilter, FontId, MouseWheelUnit, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, CursorIcon, Event, EventFilter, FontId, ImeEvent, MouseWheelUnit, OpenUrl, PointerButton, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2,
 };
 
+use crate::palette::{DARK, Scheme};
 use crate::session::{Session, Size};
-use crate::{keys, palette};
+use crate::{keys, links};
 
 /// Work done by the last `show`, for performance checks.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ViewStats {
     pub rows_rebuilt: usize,
+    /// Rows that only moved, which costs nothing.
+    pub rows_moved: usize,
     pub generation: u64,
 }
 
@@ -32,24 +38,36 @@ struct Row {
 
 /// Draws a [`Session`]. Keeps per-row shapes, so unchanged rows cost no text layout.
 pub struct TerminalView {
+    /// Sent when the clipboard holds an image. Programs that accept images read the clipboard
+    /// themselves; this is the key that asks them to.
+    pub paste_image_keys: &'static [u8],
     font: FontId,
     rows: Vec<Row>,
     cursor: Option<(CursorShape, usize, usize)>,
     seen_generation: u64,
     pixels_per_point: f32,
     scroll_remainder: f32,
+    scheme: &'static Scheme,
+    /// Lines scrolled back and lines of history, for the scroll bar.
+    history: (usize, usize),
+    /// Row, columns and address of the link under the pointer while Ctrl is held.
+    link: Option<(usize, std::ops::Range<usize>, String)>,
     stats: ViewStats,
 }
 
 impl TerminalView {
     pub fn new(font_size: f32) -> Self {
         Self {
+            paste_image_keys: b"",
             font: FontId::monospace(font_size),
             rows: Vec::new(),
             cursor: None,
             seen_generation: 0,
             pixels_per_point: 0.0,
             scroll_remainder: 0.0,
+            scheme: &DARK,
+            history: (0, 0),
+            link: None,
             stats: ViewStats::default(),
         }
     }
@@ -58,16 +76,31 @@ impl TerminalView {
         self.stats
     }
 
+    /// Applies font size and colours. Cheap when nothing changed.
+    pub fn set_style(&mut self, font_size: f32, scheme: &'static Scheme, session: &Session) {
+        if self.font.size != font_size || self.scheme != scheme {
+            self.font = FontId::monospace(font_size);
+            self.scheme = scheme;
+            self.forget_rows();
+        }
+        session.set_scheme(scheme);
+    }
+
+    fn forget_rows(&mut self) {
+        self.rows.clear();
+        self.seen_generation = 0;
+    }
+
     pub fn show(&mut self, ui: &mut Ui, session: &Session) -> Response {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         if ppp != self.pixels_per_point {
             self.pixels_per_point = ppp;
-            self.seen_generation = 0;
-            self.rows.clear();
+            self.forget_rows();
         }
 
-        // Snap cells to whole pixels so rows and backgrounds join without seams.
+        // Snap cells and their origin to whole pixels so rows and backgrounds join without seams.
+        let rect = Rect::from_min_max((rect.min * ppp).round() / ppp, rect.max);
         let (advance, height) = ui.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let cell = vec2((advance * ppp).round().max(1.0) / ppp, (height * ppp).ceil().max(1.0) / ppp);
 
@@ -84,24 +117,47 @@ impl TerminalView {
         if response.has_focus() {
             let filter = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
             ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
-            keyboard(ui, session);
+            keyboard(ui, session, self.paste_image_keys);
         }
         self.mouse(ui, &response, rect, cell, session);
 
-        let generation = session.generation();
-        self.stats = ViewStats { rows_rebuilt: 0, generation };
+        let generation = session.begin_draw();
+        self.stats = ViewStats { generation, ..ViewStats::default() };
         if generation != self.seen_generation {
             self.seen_generation = generation;
             self.rebuild(ui, session, cell, cell.x - advance);
         }
         self.paint(ui, rect, cell, response.has_focus());
+        if response.has_focus() {
+            // Lets the system place its composition window for accents and Asian scripts.
+            let (_, row, col) = self.cursor.unwrap_or((CursorShape::Hidden, 0, 0));
+            let min = rect.min + vec2(col as f32 * cell.x, row as f32 * cell.y);
+            let cursor_rect = Rect::from_min_size(min, vec2(1.0, cell.y));
+            let ime = IMEOutput { purpose: Default::default(), rect, cursor_rect, should_interrupt_composition: false };
+            ui.output_mut(|o| o.ime = Some(ime));
+        }
         response
     }
 
     fn mouse(&mut self, ui: &Ui, response: &Response, rect: Rect, cell: Vec2, session: &Session) {
-        let Some(pos) = response.interact_pointer_pos().or_else(|| response.hover_pos()) else { return };
+        let Some(pos) = response.interact_pointer_pos().or_else(|| response.hover_pos()) else {
+            self.link = None;
+            return;
+        };
         let mode = session.mode();
         let (col, row) = cell_at(pos, rect, cell, session);
+
+        self.link = None;
+        if response.hovered() && ui.input(|i| i.modifiers.ctrl) {
+            self.link = link_at(session, row, col).map(|(columns, url)| (row, columns, url));
+            if let Some((_, _, url)) = &self.link {
+                ui.set_cursor_icon(CursorIcon::PointingHand);
+                if response.clicked() {
+                    ui.ctx().open_url(OpenUrl::new_tab(url));
+                }
+                return;
+            }
+        }
         // Shift keeps native selection available while a program captures the mouse.
         let captured = mode.intersects(TermMode::MOUSE_MODE)
             && mode.contains(TermMode::SGR_MOUSE)
@@ -151,6 +207,11 @@ impl TerminalView {
             session.touch();
         } else if response.clicked() {
             select(session, None);
+        } else if response.secondary_clicked() {
+            // Same as Windows Terminal: copy a selection, otherwise paste.
+            if !copy_selection(ui, session) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+            }
         }
     }
 
@@ -166,16 +227,37 @@ impl TerminalView {
                 content.cursor.shape != CursorShape::Hidden && (0..grid.screen_lines() as i32).contains(&cursor_row);
             self.cursor = visible.then_some((content.cursor.shape, cursor_row as usize, content.cursor.point.column.0));
 
+            self.history = (grid.display_offset(), grid.history_size());
+
             let mut changed = Vec::new();
+            // Scrolling moves rows without changing them, so look drawn rows up by content.
+            let mut drawn: HashMap<u64, Vec<Shape>> = HashMap::new();
             self.rows.resize_with(grid.screen_lines(), Row::default);
+            let mut hashes = Vec::with_capacity(self.rows.len());
+            for index in 0..self.rows.len() {
+                let line = Line(index as i32 - offset);
+                let selected =
+                    |col: usize| content.selection.is_some_and(|s| s.contains(Point::new(line, Column(col))));
+                hashes.push(hash_row(&grid[line][..], selected));
+            }
+            for (row, hash) in self.rows.iter_mut().zip(&hashes) {
+                if row.hash != *hash && row.hash != 0 {
+                    drawn.insert(row.hash, std::mem::take(&mut row.shapes));
+                    row.hash = 0;
+                }
+            }
             for (index, row) in self.rows.iter_mut().enumerate() {
                 let line = Line(index as i32 - offset);
                 let cells = &grid[line][..];
                 let selected =
                     |col: usize| content.selection.is_some_and(|s| s.contains(Point::new(line, Column(col))));
-                let hash = hash_row(cells, selected);
-                if hash != row.hash {
-                    row.hash = hash;
+                if row.hash != hashes[index] {
+                    row.hash = hashes[index];
+                    if let Some(shapes) = drawn.remove(&row.hash) {
+                        row.shapes = shapes;
+                        self.stats.rows_moved += 1;
+                        continue;
+                    }
                     let cells: Vec<_> = cells.iter().enumerate().map(|(i, c)| (c.clone(), selected(i))).collect();
                     changed.push((index, cells));
                 }
@@ -184,13 +266,13 @@ impl TerminalView {
         };
         self.stats.rows_rebuilt = changed.len();
         for (index, cells) in changed {
-            self.rows[index].shapes = row_shapes(ui, &self.font, &cells, &colors, cell, spacing);
+            self.rows[index].shapes = row_shapes(ui, &self.font, self.scheme, &cells, &colors, cell, spacing);
         }
     }
 
     fn paint(&self, ui: &Ui, rect: Rect, cell: Vec2, focused: bool) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, palette::BACKGROUND);
+        painter.rect_filled(rect, 0.0, self.scheme.background);
         painter.extend(self.rows.iter().enumerate().flat_map(|(index, row)| {
             let origin = rect.min.to_vec2() + vec2(0.0, index as f32 * cell.y);
             row.shapes.iter().map(move |shape| {
@@ -200,27 +282,41 @@ impl TerminalView {
             })
         }));
 
+        if let Some((row, columns, _)) = &self.link {
+            let y = rect.top() + (*row as f32 + 1.0) * cell.y - 1.5;
+            let x = |col: usize| rect.left() + col as f32 * cell.x;
+            painter.hline(x(columns.start)..=x(columns.end), y, Stroke::new(1.0, self.scheme.foreground));
+        }
+        if self.history.0 > 0 {
+            let total = (self.history.1 + self.rows.len()) as f32;
+            let height = (rect.height() * self.rows.len() as f32 / total).max(24.0);
+            let position = 1.0 - self.history.0 as f32 / self.history.1 as f32;
+            let top = rect.top() + position * (rect.height() - height);
+            let bar = Rect::from_min_size(pos2(rect.right() - 5.0, top), vec2(4.0, height));
+            painter.rect_filled(bar, 2.0, self.scheme.foreground.gamma_multiply(0.35));
+        }
+
         let Some((shape, row, col)) = self.cursor else { return };
         let min = rect.min + vec2(col as f32 * cell.x, row as f32 * cell.y);
         let full = Rect::from_min_size(min, cell);
         match shape {
             _ if !focused => {
-                painter.rect_stroke(full, 0.0, Stroke::new(1.0, palette::CURSOR), StrokeKind::Inside);
+                painter.rect_stroke(full, 0.0, Stroke::new(1.0, self.scheme.cursor), StrokeKind::Inside);
             }
             CursorShape::Beam => {
-                painter.rect_filled(full.with_max_x(min.x + 2.0), 0.0, palette::CURSOR);
+                painter.rect_filled(full.with_max_x(min.x + 2.0), 0.0, self.scheme.cursor);
             }
             CursorShape::Underline => {
-                painter.rect_filled(full.with_min_y(full.max.y - 2.0), 0.0, palette::CURSOR);
+                painter.rect_filled(full.with_min_y(full.max.y - 2.0), 0.0, self.scheme.cursor);
             }
             _ => {
-                painter.rect_filled(full, 0.0, palette::CURSOR.gamma_multiply(0.55));
+                painter.rect_filled(full, 0.0, self.scheme.cursor.gamma_multiply(0.55));
             }
         }
     }
 }
 
-fn keyboard(ui: &Ui, session: &Session) {
+fn keyboard(ui: &Ui, session: &Session, paste_image_keys: &'static [u8]) {
     let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
     if events.is_empty() {
         return;
@@ -236,19 +332,40 @@ fn keyboard(ui: &Ui, session: &Session) {
             }
             // Ctrl+C copies a selection, otherwise it interrupts as in any terminal.
             Event::Copy => {
-                let selected = session.term.lock().selection_to_string().filter(|s| !s.is_empty());
-                if let Some(text) = selected {
-                    ui.ctx().copy_text(text);
-                    select(session, None);
-                } else {
+                if !copy_selection(ui, session) {
                     typed(session, vec![0x03]);
                 }
             }
             Event::Cut => typed(session, vec![0x18]),
             Event::Paste(text) => session.paste(&text),
+            Event::PasteImage(_) => session.write(paste_image_keys),
+            Event::Ime(ImeEvent::Commit(text)) => typed(session, text.into_bytes()),
             _ => {}
         }
     }
+}
+
+/// Copies and clears the selection. Returns false when nothing is selected.
+fn copy_selection(ui: &Ui, session: &Session) -> bool {
+    let selected = session.term.lock().selection_to_string().filter(|text| !text.is_empty());
+    let Some(text) = selected else { return false };
+    ui.ctx().copy_text(text);
+    select(session, None);
+    true
+}
+
+fn link_at(session: &Session, row: usize, col: usize) -> Option<(std::ops::Range<usize>, String)> {
+    let term = session.term.lock();
+    let grid = term.grid();
+    let cells = &grid[Line(row as i32 - grid.display_offset() as i32)][..];
+    if let Some(link) = cells.get(col)?.hyperlink() {
+        let same = |c: &Cell| c.hyperlink().is_some_and(|other| other == link);
+        let start = cells[..col].iter().rposition(|c| !same(c)).map_or(0, |i| i + 1);
+        let end = cells[col..].iter().position(|c| !same(c)).map_or(cells.len(), |i| col + i);
+        return links::is_safe(link.uri()).then(|| (start..end, link.uri().to_owned()));
+    }
+    let text: Vec<char> = cells.iter().map(|c| c.c).collect();
+    links::find(&text, col)
 }
 
 fn typed(session: &Session, bytes: Vec<u8>) {
@@ -321,11 +438,20 @@ fn hash_row(cells: &[Cell], selected: impl Fn(usize) -> bool) -> u64 {
     hasher.finish().max(1)
 }
 
-fn row_shapes(ui: &Ui, font: &FontId, cells: &[(Cell, bool)], colors: &Colors, cell: Vec2, spacing: f32) -> Vec<Shape> {
+fn row_shapes(
+    ui: &Ui,
+    font: &FontId,
+    scheme: &Scheme,
+    cells: &[(Cell, bool)],
+    colors: &Colors,
+    cell: Vec2,
+    spacing: f32,
+) -> Vec<Shape> {
     let mut backgrounds: Vec<(usize, usize, Color32)> = Vec::new();
     let mut texts = Vec::new();
     let mut run = LayoutJob::default();
     let mut run_start = 0;
+    let bold = VariationCoords::new([(b"wght", 700.0)]);
 
     let flush = |run: &mut LayoutJob, start: usize, texts: &mut Vec<Shape>| {
         let mut job = std::mem::take(run);
@@ -337,7 +463,7 @@ fn row_shapes(ui: &Ui, font: &FontId, cells: &[(Cell, bool)], colors: &Colors, c
     };
 
     for (col, (c, selected)) in cells.iter().enumerate() {
-        let (mut fg, mut bg) = (palette::resolve(c.fg, colors), palette::resolve(c.bg, colors));
+        let (mut fg, mut bg) = (scheme.resolve(c.fg, colors), scheme.resolve(c.bg, colors));
         if c.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -345,12 +471,12 @@ fn row_shapes(ui: &Ui, font: &FontId, cells: &[(Cell, bool)], colors: &Colors, c
             fg = fg.lerp_to_gamma(bg, 0.4);
         }
         if *selected {
-            bg = palette::SELECTION;
+            bg = scheme.selection;
         }
         if c.flags.contains(Flags::HIDDEN) {
             fg = bg;
         }
-        if bg != palette::BACKGROUND {
+        if bg != scheme.background {
             match backgrounds.last_mut() {
                 Some((_, end, color)) if *end == col && *color == bg => *end += 1,
                 _ => backgrounds.push((col, col + 1, bg)),
@@ -367,6 +493,7 @@ fn row_shapes(ui: &Ui, font: &FontId, cells: &[(Cell, bool)], colors: &Colors, c
             extra_letter_spacing: spacing,
             color: fg,
             italics: c.flags.contains(Flags::ITALIC),
+            coords: if c.flags.contains(Flags::BOLD) { bold.clone() } else { VariationCoords::default() },
             underline: line(c.flags.intersects(Flags::ALL_UNDERLINES)),
             strikethrough: line(c.flags.contains(Flags::STRIKEOUT)),
             ..TextFormat::default()

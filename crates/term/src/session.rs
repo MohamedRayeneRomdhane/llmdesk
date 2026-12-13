@@ -12,7 +12,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::tty;
 
-use crate::palette;
+use crate::palette::{DARK, Scheme};
 
 /// Agent UIs redraw themselves, so a short history is enough. Each 1,000 lines at 120 columns
 /// costs roughly 3 MB.
@@ -68,6 +68,12 @@ struct Shared {
     /// Bumped whenever terminal content may have changed.
     generation: AtomicU64,
     exited: AtomicBool,
+    /// The program rang the bell, which agents do when they finish or need an answer.
+    bell: AtomicBool,
+    /// The UI was told about new output and has not drawn it yet. Further output stays silent, so
+    /// a busy terminal cannot flood the UI and a hidden one costs nothing.
+    woken: AtomicBool,
+    scheme: Mutex<&'static Scheme>,
     title: Mutex<Option<String>>,
     size: Mutex<Size>,
     sender: OnceLock<EventLoopSender>,
@@ -90,7 +96,9 @@ impl EventListener for Proxy {
     fn send_event(&self, event: Event) {
         match event {
             Event::PtyWrite(text) => return self.reply(text),
-            Event::ColorRequest(index, format) => return self.reply(format(palette::indexed_rgb(index))),
+            Event::ColorRequest(index, format) => {
+                return self.reply(format(self.0.scheme.lock().unwrap().indexed_rgb(index)));
+            }
             Event::TextAreaSizeRequest(format) => {
                 let size = *self.0.size.lock().unwrap();
                 return self.reply(format(size.into()));
@@ -98,7 +106,14 @@ impl EventListener for Proxy {
             Event::Title(title) => *self.0.title.lock().unwrap() = Some(title),
             Event::ResetTitle => *self.0.title.lock().unwrap() = None,
             Event::Exit | Event::ChildExit(_) => self.0.exited.store(true, Ordering::Release),
-            Event::Wakeup => {}
+            Event::Bell => self.0.bell.store(true, Ordering::Release),
+            Event::Wakeup => {
+                self.0.generation.fetch_add(1, Ordering::Release);
+                if !self.0.woken.swap(true, Ordering::AcqRel) {
+                    (self.0.wake)();
+                }
+                return;
+            }
             _ => return,
         }
         self.0.generation.fetch_add(1, Ordering::Release);
@@ -111,6 +126,7 @@ pub struct Session {
     pub(crate) term: Arc<FairMutex<Term<Proxy>>>,
     shared: Arc<Shared>,
     sender: EventLoopSender,
+    pid: Option<u32>,
 }
 
 impl Session {
@@ -120,6 +136,9 @@ impl Session {
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(1),
             exited: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
+            woken: AtomicBool::new(false),
+            scheme: Mutex::new(&DARK),
             title: Mutex::new(None),
             size: Mutex::new(size),
             sender: OnceLock::new(),
@@ -151,12 +170,21 @@ impl Session {
             0,
         )?;
 
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map(|pid| pid.get());
+        #[cfg(not(windows))]
+        let pid = Some(pty.child().id());
+
         let event_loop = EventLoop::new(term.clone(), proxy, pty, true, false)?;
         let sender = event_loop.channel();
         let _ = shared.sender.set(sender.clone());
         event_loop.spawn();
 
-        Ok(Self { term, shared, sender })
+        Ok(Self { term, shared, sender, pid })
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -183,6 +211,22 @@ impl Session {
     /// Changes whenever the visible content may have changed.
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the bell rang since the last call.
+    pub fn take_bell(&self) -> bool {
+        self.shared.bell.swap(false, Ordering::AcqRel)
+    }
+
+    /// Call before reading content to draw: output after this point wakes the UI again.
+    pub(crate) fn begin_draw(&self) -> u64 {
+        self.shared.woken.store(false, Ordering::Release);
+        self.generation()
+    }
+
+    /// Colours reported to programs that ask for them.
+    pub(crate) fn set_scheme(&self, scheme: &'static Scheme) {
+        *self.shared.scheme.lock().unwrap() = scheme;
     }
 
     /// Marks the content as changed after a UI-side edit such as scrolling or selecting.

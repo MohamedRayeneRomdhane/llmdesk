@@ -1,4 +1,4 @@
-//! Scripted self-measurement, started with `--probe FILE`. Expects the first tab to run `cmd.exe`.
+//! Self-measurement. Expects the first tab to run `cmd.exe`.
 //!
 //! Steps: start-up time, idle cost, key-to-paint latency, then a burst of output.
 
