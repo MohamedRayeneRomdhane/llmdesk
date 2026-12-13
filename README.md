@@ -14,8 +14,9 @@ the Antigravity CLI) and local models (through Ollama).
 - **Less typing.** Saved prompts with blanks to fill in, and tasks that start on their own.
 - **Everything beside the conversation.** Files with an editor, terminals, and one page for skills, MCP servers and
   agent definitions. What the agents are doing, step by step.
-- **No surprises with limits.** LLMDesk warns you at 80%, or when the pace is too high. Click the usage ring at the bottom left to see what is left of each plan, whether it
-  will last at this pace, and which models and projects used the tokens.
+- **No surprises with limits.** LLMDesk warns you at 80%, or when the pace is too high. Click the usage ring at the
+  bottom left to see what is left of each plan, whether it will last at this pace, and which models and projects used
+  the tokens.
 - **An office.** The same agents as small people whose real work you can watch.
 - **Light.** Opens in about a quarter of a second, uses about 115 MB and next to no processor time while idle.
   There is no browser inside.
@@ -100,8 +101,8 @@ cargo build --release
 ```
 
 In a checkout, everything LLMDesk creates stays in this folder, with settings and open tabs in `.local\data`.
-`scripts\package.ps1` builds the zip, and needs Python
-for the list of licences. With `-Sign <thumbprint>` it signs the program with your own certificate.
+`scripts\package.ps1` builds the zip, and needs Python for the list of licences. With `-Sign <thumbprint>` it signs the
+program with your own certificate.
 
 ## What it reads
 

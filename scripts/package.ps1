@@ -8,7 +8,10 @@ $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
     if (-not $SkipBuild) {
-        cargo build --release --locked
+        # Otherwise the program would contain the names of the folders it was built in.
+        $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $flags = "'--remap-path-prefix=$root=llmdesk', '--remap-path-prefix=$cargo=cargo'"
+        cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=[$flags]"
         if ($LASTEXITCODE) { throw 'The build failed.' }
     }
     # Set CARGO_TARGET_DIR to a folder in the project to build while LLMDesk is open.
@@ -17,6 +20,9 @@ try {
     # dev-tools can play scripted input. It must never reach users.
     if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$root\$exe")).Contains('unknown argument')) {
         throw 'This is a development build. Run without -SkipBuild.'
+    }
+    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$root\$exe")).Contains($root)) {
+        throw 'The program contains the name of this folder. Run without -SkipBuild.'
     }
     $version = (Get-Item $exe).VersionInfo.ProductVersion
     $name = "LLMDesk-$version-windows-x64"
