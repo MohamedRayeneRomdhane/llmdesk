@@ -1,7 +1,7 @@
 //! Geometry of split panes. Pure functions, no drawing.
 
-use bureau_core::store::{Axis, Node};
 use egui::{Rect, Vec2, pos2};
+use llmdesk_core::store::{Axis, Node};
 
 pub type PaneId = u64;
 pub type Layout = Node<PaneId>;

@@ -5,12 +5,12 @@ pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
-/// Where Bureau keeps its own files.
+/// Where LLMDesk keeps its own files.
 ///
 /// Inside a checkout that is `.local/data`, which Git ignores. Elsewhere it is a `data`
 /// folder next to the executable, which keeps the app portable.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("BUREAU_DATA") {
+    if let Some(dir) = std::env::var_os("LLMDESK_DATA") {
         return dir.into();
     }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -21,10 +21,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn checkout_root(exe: &Path) -> Option<&Path> {
-    exe.ancestors().find(|dir| dir.join(".bureau-root").is_file())
+    exe.ancestors().find(|dir| dir.join(".llmdesk-root").is_file())
 }
 
-/// Finds a program in Bureau's own tool folder, then on PATH.
+/// Finds a program in LLMDesk's own tool folder, then on PATH.
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let own = std::env::current_exe().ok().and_then(|exe| Some(checkout_root(&exe)?.join(".local").join("bin")));
     let path = std::env::var_os("PATH").unwrap_or_default();

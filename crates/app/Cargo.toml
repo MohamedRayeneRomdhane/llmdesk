@@ -1,5 +1,5 @@
 [package]
-name = "bureau"
+name = "llmdesk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,8 @@ license.workspace = true
 dev-tools = ["dep:png"]
 
 [dependencies]
-bureau-core.workspace = true
-bureau-term.workspace = true
+llmdesk-core.workspace = true
+llmdesk-term.workspace = true
 eframe = { workspace = true, features = ["clipboard", "glow", "links", "system_fonts"] }
 egui.workspace = true
 png = { version = "0.18", optional = true }

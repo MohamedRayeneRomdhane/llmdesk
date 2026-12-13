@@ -1,5 +1,5 @@
-use bureau_core::launch::Kind;
 use egui::{Align2, Color32, FontId, Id, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use llmdesk_core::launch::Kind;
 
 use crate::app::Action;
 use crate::command::elided;

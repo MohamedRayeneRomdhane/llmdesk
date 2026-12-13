@@ -174,38 +174,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
-name = "bureau"
-version = "0.0.1"
-dependencies = [
- "bureau-core",
- "bureau-term",
- "eframe",
- "egui",
- "png",
- "raw-window-handle",
- "rfd",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "bureau-core"
-version = "0.0.1"
-dependencies = [
- "getrandom",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "bureau-term"
-version = "0.0.1"
-dependencies = [
- "alacritty_terminal",
- "egui",
-]
-
-[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1287,6 +1255,38 @@ name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
+name = "llmdesk"
+version = "0.0.1"
+dependencies = [
+ "eframe",
+ "egui",
+ "llmdesk-core",
+ "llmdesk-term",
+ "png",
+ "raw-window-handle",
+ "rfd",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "llmdesk-core"
+version = "0.0.1"
+dependencies = [
+ "getrandom",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "llmdesk-term"
+version = "0.0.1"
+dependencies = [
+ "alacritty_terminal",
+ "egui",
+]
 
 [[package]]
 name = "lock_api"

@@ -1,4 +1,4 @@
-# Bureau
+# LLMDesk
 
 A light native cockpit for coding agents: Claude Code, Antigravity and plain terminals in one
 window. Windows first, written in Rust. Early development.
@@ -7,10 +7,10 @@ window. Windows first, written in Rust. Early development.
 
 ```powershell
 cargo build --release
-.\target\release\bureau.exe
+.\target\release\llmdesk.exe
 ```
 
-Everything Bureau creates stays in this folder. Settings and open tabs are in `.local\data`.
+Everything LLMDesk creates stays in this folder. Settings and open tabs are in `.local\data`.
 
 ## Keys
 
@@ -31,11 +31,11 @@ link, Shift+drag to select while a program uses the mouse.
 
 ```powershell
 cargo test
-cargo clippy --all-targets --features bureau/dev-tools
-cargo build --release --features bureau/dev-tools
+cargo clippy --all-targets --features llmdesk/dev-tools
+cargo build --release --features llmdesk/dev-tools
 .\scripts\measure.ps1                                  # start-up, memory, CPU and latency
-.\target\release\bureau.exe --script my-test.txt       # scripted input and screenshots
+.\target\release\llmdesk.exe --script my-test.txt       # scripted input and screenshots
 ```
 
-Script steps are listed in `crates/app/src/dev/script.rs`. Set `BUREAU_DATA` to another folder first,
+Script steps are listed in `crates/app/src/dev/script.rs`. Set `LLMDESK_DATA` to another folder first,
 so a test does not touch your own tabs. Licence: MIT OR Apache-2.0.

@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use bureau_core::launch::Kind;
-use bureau_core::store;
-use bureau_term::Scheme;
 use egui::epaint::text::{FallbackRequest, FontInsert, FontPriority, InsertFontFamily};
 use egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Stroke, TextStyle};
+use llmdesk_core::launch::Kind;
+use llmdesk_core::store;
+use llmdesk_term::Scheme;
 
 /// Colours of everything around the terminals.
 #[derive(Debug, PartialEq)]
@@ -42,7 +42,7 @@ static DARK: Theme = Theme {
     claude: hex(0xe08a6b),
     antigravity: hex(0x7cb3ee),
     shell: hex(0x8a91a0),
-    terminal: &bureau_term::DARK,
+    terminal: &llmdesk_term::DARK,
 };
 
 static LIGHT: Theme = Theme {
@@ -57,7 +57,7 @@ static LIGHT: Theme = Theme {
     claude: hex(0xa5461f),
     antigravity: hex(0x1f62ab),
     shell: hex(0x6b707b),
-    terminal: &bureau_term::LIGHT,
+    terminal: &llmdesk_term::LIGHT,
 };
 
 impl Theme {

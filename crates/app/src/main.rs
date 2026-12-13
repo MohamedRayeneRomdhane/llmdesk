@@ -12,10 +12,10 @@ mod tabs;
 mod theme;
 mod window;
 
-use bureau_core::paths;
-use bureau_core::store::Store;
+use llmdesk_core::paths;
+use llmdesk_core::store::Store;
 
-/// Set by Claude Code for its own child processes. If Bureau is started from inside a Claude
+/// Set by Claude Code for its own child processes. If LLMDesk is started from inside a Claude
 /// session, passing these on would make new sessions believe they are nested in that one.
 const INHERITED_SESSION_MARKERS: [&str; 12] = [
     "CLAUDECODE",
@@ -44,7 +44,7 @@ fn main() -> eframe::Result {
 
     let (width, height) = workspace.window.unwrap_or((1280.0, 800.0));
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Bureau")
+        .with_title("LLMDesk")
         .with_icon(window::icon())
         .with_inner_size([width.max(480.0), height.max(320.0)])
         .with_min_inner_size([480.0, 320.0])
@@ -54,7 +54,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
-        "bureau",
+        "llmdesk",
         options,
         Box::new(move |cc| {
             #[allow(unused_mut)]

@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bureau_core::launch::{Kind, Launch};
-use bureau_core::store::{Axis, Node, Settings, Store, Theme as ThemeChoice, Workspace};
-use bureau_core::{claude, paths};
 use egui::{
     Align, Align2, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Id, Key, KeyboardShortcut, Layout,
     Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UserAttentionType, ViewportCommand, pos2, vec2,
 };
+use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::store::{Axis, Node, Settings, Store, Theme as ThemeChoice, Workspace};
+use llmdesk_core::{claude, paths};
 
 use crate::command::{Item, Outcome, Palette};
 use crate::layout::{self, Direction, PaneId};
@@ -270,7 +270,7 @@ impl App {
         let subject = if agents == 1 { "An agent is".to_owned() } else { format!("{agents} agents are") };
         let kept = if quitting { "You can continue these sessions next time." } else { "You can resume it later." };
         self.dialog = Some(Dialog {
-            title: if quitting { "Quit Bureau?".into() } else { "Close this session?".into() },
+            title: if quitting { "Quit LLMDesk?".into() } else { "Close this session?".into() },
             body: format!("{subject} still running, and closing stops any work in progress. {kept}"),
             confirm: if quitting { "Quit" } else { "Close session" },
             danger: true,

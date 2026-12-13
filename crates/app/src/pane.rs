@@ -1,10 +1,10 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bureau_core::launch::{Kind, Launch};
-use bureau_core::{claude, paths};
-use bureau_term::{Session, SpawnOptions, TerminalView};
 use egui::Context;
+use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::{claude, paths};
+use llmdesk_term::{Session, SpawnOptions, TerminalView};
 
 enum State {
     /// Restored or new, not started yet. Panes start when first shown.
@@ -137,7 +137,7 @@ impl Pane {
     }
 }
 
-/// Agents put a status symbol in front of their title. Bureau shows its own marker instead.
+/// Agents put a status symbol in front of their title. LLMDesk shows its own marker instead.
 fn clean_title(title: &str) -> &str {
     title.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([{\"'/~".contains(c)).trim_end()
 }

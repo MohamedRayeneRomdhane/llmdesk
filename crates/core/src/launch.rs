@@ -58,7 +58,7 @@ fn git_bash() -> Option<PathBuf> {
 pub struct Launch {
     pub kind: Kind,
     pub cwd: PathBuf,
-    /// Claude's session id. Chosen by Bureau for new sessions, so they can be resumed later.
+    /// Claude's session id. Chosen by LLMDesk for new sessions, so they can be resumed later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// Continue as a copy, leaving the original untouched. Used once, then cleared.

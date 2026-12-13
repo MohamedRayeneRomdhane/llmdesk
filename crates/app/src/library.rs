@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::SystemTime;
 
-use bureau_core::claude::{SessionIndex, SessionInfo};
-use bureau_core::launch::Kind;
 use egui::Context;
+use llmdesk_core::claude::{SessionIndex, SessionInfo};
+use llmdesk_core::launch::Kind;
 
 type Loaded = (SessionIndex, Vec<SessionInfo>, Vec<Kind>);
 
@@ -61,7 +61,7 @@ impl Library {
         }
     }
 
-    /// Folders worth offering: recently used in Bureau, then those with past sessions.
+    /// Folders worth offering: recently used in LLMDesk, then those with past sessions.
     pub fn folders(&self, recent: &[PathBuf]) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = Vec::new();
         for folder in recent.iter().chain(self.sessions.iter().map(|s| &s.cwd)) {

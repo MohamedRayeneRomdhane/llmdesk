@@ -7,9 +7,9 @@
 mod probe;
 mod script;
 
-use bureau_core::launch::{Kind, Launch};
-use bureau_core::store::{Node, Workspace};
 use egui::{Context, RawInput};
+use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::store::{Node, Workspace};
 
 use crate::app::App;
 

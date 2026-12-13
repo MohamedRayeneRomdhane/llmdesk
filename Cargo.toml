@@ -9,8 +9,8 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-bureau-core = { path = "crates/core" }
-bureau-term = { path = "crates/term" }
+llmdesk-core = { path = "crates/core" }
+llmdesk-term = { path = "crates/term" }
 alacritty_terminal = "0.26"
 eframe = { version = "0.38", default-features = false }
 egui = { version = "0.38", default-features = false }

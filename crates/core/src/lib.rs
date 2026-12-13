@@ -15,7 +15,7 @@ mod testing {
 
     impl TempDir {
         pub fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("bureau-test-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("llmdesk-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)

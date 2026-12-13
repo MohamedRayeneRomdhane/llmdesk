@@ -1,15 +1,15 @@
 # Runs the probe and adds GPU memory, which only Windows counters expose.
-# Build first: cargo build --release --features bureau/dev-tools
+# Build first: cargo build --release --features llmdesk/dev-tools
 #   measure.ps1 [-Tabs 3] [-Exe <path>] [-Name probe]
-param([string]$Exe = "$PSScriptRoot\..\target\release\bureau.exe", [string]$Name = 'probe', [int]$Tabs = 3)
+param([string]$Exe = "$PSScriptRoot\..\target\release\llmdesk.exe", [string]$Name = 'probe', [int]$Tabs = 3)
 
 $Exe = (Resolve-Path $Exe).Path
 $out = Join-Path (Split-Path $Exe) "$Name.json"
 Remove-Item $out -ErrorAction SilentlyContinue
 # Keeps the measured window away from your own tabs and settings.
-$env:BUREAU_DATA = Join-Path (Split-Path $Exe) "$Name-data"
+$env:LLMDESK_DATA = Join-Path (Split-Path $Exe) "$Name-data"
 $p = Start-Process $Exe -ArgumentList '--tabs', $Tabs, '--probe', "`"$out`"" -PassThru
-Remove-Item env:BUREAU_DATA
+Remove-Item env:LLMDESK_DATA
 
 # Sample during the idle step, which runs from about 3 s to 13 s.
 Start-Sleep 7

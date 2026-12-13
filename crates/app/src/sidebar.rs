@@ -1,8 +1,8 @@
-use bureau_core::claude::SessionInfo;
-use bureau_core::launch::{Kind, Launch};
-use bureau_core::paths;
-use bureau_core::store::Axis;
 use egui::{Align2, FontId, Id, ScrollArea, Sense, Ui, pos2, vec2};
+use llmdesk_core::claude::SessionInfo;
+use llmdesk_core::launch::{Kind, Launch};
+use llmdesk_core::paths;
+use llmdesk_core::store::Axis;
 
 use crate::app::{Action, Place};
 use crate::command::elided;

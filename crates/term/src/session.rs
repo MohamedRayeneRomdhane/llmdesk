@@ -156,7 +156,7 @@ impl Session {
 
         let mut env = options.env;
         env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
-        env.entry("TERM_PROGRAM".into()).or_insert_with(|| "bureau".into());
+        env.entry("TERM_PROGRAM".into()).or_insert_with(|| "llmdesk".into());
         let pty = tty::new(
             &tty::Options {
                 shell: Some(tty::Shell::new(options.program, options.args)),
@@ -294,8 +294,8 @@ mod tests {
     #[test]
     fn runs_a_real_program_and_passes_environment() {
         let mut options = SpawnOptions::new("cmd.exe");
-        options.args = vec!["/d".into(), "/k".into(), "echo got-%BUREAU_TEST%".into()];
-        options.env.insert("BUREAU_TEST".into(), "value".into());
+        options.args = vec!["/d".into(), "/k".into(), "echo got-%LLMDESK_TEST%".into()];
+        options.env.insert("LLMDESK_TEST".into(), "value".into());
         let session = Session::spawn(options, || {}).unwrap();
         let wait_for = |text: &str| {
             let start = Instant::now();
@@ -305,7 +305,7 @@ mod tests {
             }
         };
         wait_for("got-value");
-        session.write(b"echo typed-%BUREAU_TEST%\r".to_vec());
+        session.write(b"echo typed-%LLMDESK_TEST%\r".to_vec());
         wait_for("typed-value");
     }
 }

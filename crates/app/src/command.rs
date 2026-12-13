@@ -1,7 +1,7 @@
 //! The command palette: one searchable list for starting, switching and settings.
 
-use bureau_core::launch::Kind;
 use egui::{Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Sense, Stroke, TextEdit, vec2};
+use llmdesk_core::launch::Kind;
 
 use crate::app::Action;
 use crate::theme::{Motion, Theme};
